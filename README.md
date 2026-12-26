@@ -20,9 +20,9 @@ checkPaths:
   - sdks/python/**
   - scripts/ci/**
   - .nvmrc
-lastReviewedAt: 2026-12-12
-lastReviewedCommit: 92ea6f988dfd29865945eb886b7e7c1e8b1e6f5d
-lastReviewedNote: "SDK #222 reviewed source, fixture and generator triggers, language routing and exact checkout. Packaging and publication authority are unchanged."
+lastReviewedAt: 2026-12-27
+lastReviewedCommit: 83ecd40a0d2ac0fa96c99f19d68a67ae99e8dd8b
+lastReviewedNote: "Reviewed fail-closed CI_LOCAL_PLATFORMS routing in .github/workflows/ci.yml; packaging, validation, and publication authority remain unchanged."
 ---
 
 # TIDAS SDKs
