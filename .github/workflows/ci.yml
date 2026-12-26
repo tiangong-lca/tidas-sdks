@@ -146,7 +146,7 @@ jobs:
         with:
           runtime: node@24.19.0
           install: false
-          cache: ${{ runner.environment == 'github-hosted' }}
+          cache: true
 
       - name: Verify TypeScript package
         run: ./scripts/ci/verify-typescript-package.sh
