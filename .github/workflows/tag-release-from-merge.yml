@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   tag-release:
@@ -19,44 +20,6 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
-
-      - name: Install stable Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Restore cached docpact 0.1.9 binary
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/docpact
-          key: docpact-bin-${{ runner.os }}-${{ runner.arch }}-0.1.9
-
-      - name: Install docpact
-        run: |
-          if [ -x "$HOME/.cargo/bin/docpact" ] && [ "$("$HOME/.cargo/bin/docpact" --version)" = "docpact 0.1.9" ]; then
-            echo "Using cached docpact 0.1.9"
-          else
-            cargo install docpact --version 0.1.9 --locked --force
-          fi
-
-      - name: Validate automation token
-        run: |
-          if [ -z "$GH_TOKEN" ]; then
-            echo "error: missing TIDAS_RELEASE_AUTOMATION_TOKEN secret" >&2
-            exit 1
-          fi
-
-      - name: Run docpact release gate before tag
-        env:
-          BASE_REF: ${{ github.event.before }}
-          HEAD_REF: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          if [ "$BASE_REF" = "0000000000000000000000000000000000000000" ]; then
-            BASE_REF="${HEAD_REF}^"
-          fi
-          scripts/docpact-gate.sh --base "$BASE_REF" --head "$HEAD_REF"
-
-      - name: Run automation contract regressions
-        run: python3 ./scripts/ci/test-automation-contracts.py
 
       - name: Detect release version changes
         id: release
@@ -72,8 +35,79 @@ jobs:
         if: steps.release.outputs.any_changed != 'true'
         run: echo "No package version changes detected on main."
 
+      - name: Validate automation token
+        if: steps.release.outputs.any_changed == 'true'
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "error: missing TIDAS_RELEASE_AUTOMATION_TOKEN secret" >&2
+            exit 1
+          fi
+
+      - name: Install verified prebuilt Docpact 0.1.9
+        if: steps.release.outputs.any_changed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -x /opt/tools/bin/docpact ] && [ "$(/opt/tools/bin/docpact --version)" = "docpact 0.1.9" ]; then
+            mkdir -p "$HOME/.cargo/bin"
+            ln -sf /opt/tools/bin/docpact "$HOME/.cargo/bin/docpact"
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            /opt/tools/bin/docpact --version
+            exit 0
+          fi
+          if [ -x "$HOME/.cargo/bin/docpact" ] && [ "$("$HOME/.cargo/bin/docpact" --version)" = "docpact 0.1.9" ]; then
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            "$HOME/.cargo/bin/docpact" --version
+            exit 0
+          fi
+          case "$(uname -s)-$(uname -m)" in
+            Linux-x86_64) asset="docpact-0.1.9-linux-x64.tar.gz"; sha="7ec345b88ab6aa7b2954c664770a602ba4697c3ab6b2b9483eb4496f7f7f7465" ;;
+            Linux-aarch64|Linux-arm64) asset="docpact-0.1.9-linux-arm64.tar.gz"; sha="90bbdd63b49ba1860284b8447a22e98629180dbb628afb561061bf0fd121efe5" ;;
+            *) echo "Unsupported platform: $(uname -s)-$(uname -m)" >&2; exit 1 ;;
+          esac
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          curl -fsSL --retry 3 "https://github.com/tiangong-lca/release-workflows/releases/download/docpact-v0.1.9/${asset}" -o "$tmp/$asset"
+          echo "${sha}  ${tmp}/${asset}" | sha256sum -c -
+          mkdir -p "$HOME/.cargo/bin"
+          tar -xzf "$tmp/$asset" -C "$HOME/.cargo/bin" docpact
+          chmod +x "$HOME/.cargo/bin/docpact"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/docpact" --version
+
+      - name: Run docpact release gate before tag
+        if: steps.release.outputs.any_changed == 'true'
+        env:
+          BASE_REF: ${{ github.event.before }}
+          HEAD_REF: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$BASE_REF" = "0000000000000000000000000000000000000000" ]; then
+            BASE_REF="${HEAD_REF}^"
+          fi
+          scripts/docpact-gate.sh --base "$BASE_REF" --head "$HEAD_REF"
+
+      - name: Run automation contract regressions
+        if: steps.release.outputs.any_changed == 'true'
+        run: python3 ./scripts/ci/test-automation-contracts.py
+
+      - name: Check exact-SHA CI qualification for release deduplication
+        id: exact_gate
+        if: steps.release.outputs.any_changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          args=(--repo "$GITHUB_REPOSITORY" --workflow ci.yml --sha "$GITHUB_SHA")
+          if [ "${{ steps.release.outputs.typescript_changed }}" = "true" ]; then
+            args+=(--require-job "TypeScript package")
+          fi
+          if [ "${{ steps.release.outputs.python_changed }}" = "true" ]; then
+            args+=(--require-job "Python package" --require-job "Python artifact roundtrip")
+          fi
+          python3 ./scripts/ci/check-exact-sha-gate.py "${args[@]}"
+
       - name: Set up pnpm and Node.js
-        if: steps.release.outputs.typescript_changed == 'true'
+        if: steps.release.outputs.typescript_changed == 'true' && steps.exact_gate.outputs.exact_sha_gate_passed != 'true'
         uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
           runtime: node@24.19.0
@@ -81,24 +115,24 @@ jobs:
           cache: true
 
       - name: Verify TypeScript package before release tag
-        if: steps.release.outputs.typescript_changed == 'true'
+        if: steps.release.outputs.typescript_changed == 'true' && steps.exact_gate.outputs.exact_sha_gate_passed != 'true'
         run: ./scripts/ci/verify-typescript-package.sh
 
       - name: Set up Python
-        if: steps.release.outputs.python_changed == 'true'
+        if: steps.release.outputs.python_changed == 'true' && steps.exact_gate.outputs.exact_sha_gate_passed != 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
 
       - name: Set up uv
-        if: steps.release.outputs.python_changed == 'true'
+        if: steps.release.outputs.python_changed == 'true' && steps.exact_gate.outputs.exact_sha_gate_passed != 'true'
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: auto
           prune-cache: false
 
       - name: Verify Python package before release tag
-        if: steps.release.outputs.python_changed == 'true'
+        if: steps.release.outputs.python_changed == 'true' && steps.exact_gate.outputs.exact_sha_gate_passed != 'true'
         run: ./scripts/ci/verify-python-package.sh
 
       - name: Check TypeScript registry version availability
