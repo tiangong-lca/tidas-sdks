@@ -26,9 +26,9 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: 2026-12-27
-lastReviewedCommit: 83ecd40a0d2ac0fa96c99f19d68a67ae99e8dd8b
-lastReviewedNote: "Reviewed fail-closed CI_LOCAL_PLATFORMS routing in .github/workflows/ci.yml; packaging, validation, and publication authority remain unchanged."
+lastReviewedAt: "2026-12-29"
+lastReviewedCommit: "86ef48e9aa51f24289419dab8f1492c49c7d7992"
+lastReviewedNote: "Replaced cargo install docpact with verified prebuilt 0.1.9 across workflows, moved non-release fast exit before docpact, and added fail-closed exact-SHA release gate deduplication."
 related:
   - ../../AGENTS.md
   - ../../.docpact/config.yaml
