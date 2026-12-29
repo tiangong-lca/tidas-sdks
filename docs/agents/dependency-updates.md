@@ -16,7 +16,7 @@ checkPaths:
   - .github/workflows/ci.yml
   - docs/agents/dependency-updates.md
 lastReviewedAt: 2026-12-30
-lastReviewedCommit: 9f5cd9a7fd5d3b1fb21a7cc18af95c9d83050194
+lastReviewedCommit: ceb800b1894f2bcaf5e3a8ef911c73d69e89272e
 lastReviewedNote: "Reviewed fail-closed CI_LOCAL_PLATFORMS routing in .github/workflows/ci.yml; packaging, validation, and publication authority remain unchanged."
 related:
   - ../../AGENTS.md
