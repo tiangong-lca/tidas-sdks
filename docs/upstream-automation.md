@@ -19,8 +19,8 @@ checkPaths:
   - .nvmrc
   - package.json
   - .docpact/config.yaml
-lastReviewedAt: "2026-12-29"
-lastReviewedCommit: "86ef48e9aa51f24289419dab8f1492c49c7d7992"
+lastReviewedAt: 2026-12-29
+lastReviewedCommit: e01cdb2c6a3fd8fcdf2a36b23f26d13f5065d44b
 lastReviewedNote: "Replaced cargo install docpact with verified prebuilt 0.1.9 across workflows, moved non-release fast exit before docpact, and added fail-closed exact-SHA release gate deduplication."
 related:
   - ../AGENTS.md

@@ -28,8 +28,8 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: "2026-12-29"
-lastReviewedCommit: "86ef48e9aa51f24289419dab8f1492c49c7d7992"
+lastReviewedAt: 2026-12-29
+lastReviewedCommit: e01cdb2c6a3fd8fcdf2a36b23f26d13f5065d44b
 lastReviewedNote: "Replaced cargo install docpact with verified prebuilt 0.1.9 across workflows, moved non-release fast exit before docpact, and added fail-closed exact-SHA release gate deduplication."
 related:
   - ../../AGENTS.md
@@ -111,6 +111,7 @@ Facts that matter:
 ## Validation Contract Notes
 
 - TypeScript callers should prefer `validateEnhanced()` and consume the returned `validationIssues` array instead of parsing raw Zod error prose when stable UI or API behavior matters.
+- Pure structural inventory diagnostics (`inventory_triage.v1`, tested in `sdks/typescript/src/core/validation/inventory-triage.test.ts`) execute independently of schema validation and leave `validateEnhanced()` / generated schemas unchanged.
 - Normalized validation issues should preserve `code`, `path`, `severity`, optional `params`, `message`, and `rawCode`.
 - Generated localized-text checks must keep attaching `params.validationCode` so the downstream normalized code resolves to stable values such as `localized_text_zh_must_include_chinese_character` and `localized_text_en_must_not_contain_chinese_character`.
 - A declared multilingual list accepts at most one entry per supported language. TypeScript emits `duplicate_language_entry` at the repeated entry's `@xml:lang` path with `language` and `firstIndex` parameters, including when another entry fails a union branch. Verify identical and distinct texts with the same tag, singleton and different-language controls, and independent multilingual fields. Python's Pydantic fields and generated list aliases enforce the same language rule. Raw Draft-07 validation enforces the pinned schema's whole-item `uniqueItems` constraint.

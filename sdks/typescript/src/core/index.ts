@@ -19,3 +19,4 @@ export * from './validation/process-semantics';
 export * from './validation/process-exchange-amount';
 
 export * from './validation/process-flow-reference-name';
+export * from './validation/inventory-triage';
