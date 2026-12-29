@@ -18,6 +18,8 @@ jobs:
       actions: read
     outputs:
       exact_sha_gate_passed: ${{ steps.exact_gate.outputs.exact_sha_gate_passed }}
+      exact_sha_gate_status: ${{ steps.exact_gate.outputs.exact_sha_gate_status }}
+      exact_sha_gate_run_id: ${{ steps.exact_gate.outputs.exact_sha_gate_run_id }}
 
     steps:
       - name: Check out repository
@@ -72,7 +74,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           release_head="$(git rev-list -n 1 "$GITHUB_REF_NAME")"
-          args=(--repo "$GITHUB_REPOSITORY" --workflow ci.yml --sha "$release_head" --wait-seconds 300 --poll-interval 15)
+          args=(--repo "$GITHUB_REPOSITORY" --workflow ci.yml --sha "$release_head" --event push --branch main --wait-seconds 480 --poll-interval 15 --fail-on-failed-gate --fail-on-api-error --fail-on-timeout)
           if [[ "$GITHUB_REF_NAME" == typescript-v* ]]; then
             args+=(--require-job "TypeScript package")
           elif [[ "$GITHUB_REF_NAME" == python-v* ]]; then
@@ -87,6 +89,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
       id-token: write
 
     steps:
@@ -106,23 +109,53 @@ jobs:
       - name: Check TypeScript registry version availability
         run: python3 ./scripts/ci/release-version.py assert-unpublished --package typescript
 
-      - name: Verify TypeScript package
-        if: needs.release-gate.outputs.exact_sha_gate_passed != 'true'
-        run: ./scripts/ci/verify-typescript-package.sh
-
-      - name: Build verified TypeScript package for exact-SHA publish
-        if: needs.release-gate.outputs.exact_sha_gate_passed == 'true'
+      - name: Download verified cold-installed TypeScript archive from exact-SHA CI run
+        id: verified_pack
+        if: needs.release-gate.outputs.exact_sha_gate_passed == 'true' && needs.release-gate.outputs.exact_sha_gate_run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN_ID: ${{ needs.release-gate.outputs.exact_sha_gate_run_id }}
         run: |
-          pnpm install --frozen-lockfile
-          pnpm --filter @tiangong-lca/tidas-sdk build
-          pnpm --filter @tiangong-lca/tidas-sdk --fail-if-no-match pack --dry-run >/dev/null
+          set -euo pipefail
+          release_head="$(git rev-list -n 1 "$GITHUB_REF_NAME")"
+          pack_dir="$RUNNER_TEMP/typescript-verified-pack"
+          rm -rf "$pack_dir"
+          mkdir -p "$pack_dir"
+          if ! gh run download "$CI_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "typescript-verified-pack-${release_head}" --dir "$pack_dir"; then
+            echo "::notice::Verified TypeScript archive artifact not available on run ${CI_RUN_ID}; falling back to full verify-typescript-package.sh."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ ! -f "$pack_dir/SHA256SUMS" ] || [ -L "$pack_dir/SHA256SUMS" ]; then
+            echo "::error::Missing or invalid SHA256SUMS in verified TypeScript archive." >&2
+            exit 1
+          fi
+          (cd "$pack_dir" && sha256sum -c SHA256SUMS)
+          packs=("$pack_dir"/*.tgz)
+          if [ "${#packs[@]}" -ne 1 ] || [ ! -f "${packs[0]}" ] || [ -L "${packs[0]}" ]; then
+            echo "::error::Expected exactly one regular .tgz in verified TypeScript archive." >&2
+            exit 1
+          fi
+          expected_version="${GITHUB_REF_NAME#typescript-v}"
+          packed_version="$(tar -xOzf "${packs[0]}" package/package.json | node -e "const p=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(p.name + '@' + p.version);")"
+          if [ "$packed_version" != "@tiangong-lca/tidas-sdk@${expected_version}" ]; then
+            echo "::error::Verified archive identity ${packed_version} does not match @tiangong-lca/tidas-sdk@${expected_version}." >&2
+            exit 1
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+          echo "tarball=${packs[0]}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify TypeScript package
+        if: steps.verified_pack.outputs.ready != 'true'
+        run: ./scripts/ci/verify-typescript-package.sh
 
       - name: Publish to npm
         env:
-          EXACT_SHA_GATE_PASSED: ${{ needs.release-gate.outputs.exact_sha_gate_passed }}
+          VERIFIED_PACK_READY: ${{ steps.verified_pack.outputs.ready }}
+          VERIFIED_PACK_TARBALL: ${{ steps.verified_pack.outputs.tarball }}
         run: |
-          if [ "$EXACT_SHA_GATE_PASSED" = "true" ]; then
-            pnpm --filter @tiangong-lca/tidas-sdk --fail-if-no-match publish --access public --provenance --no-git-checks --ignore-scripts
+          if [ "$VERIFIED_PACK_READY" = "true" ]; then
+            pnpm publish "$VERIFIED_PACK_TARBALL" --access public --provenance --no-git-checks
           else
             pnpm --filter @tiangong-lca/tidas-sdk --fail-if-no-match publish --access public --provenance --no-git-checks
           fi

@@ -1,118 +1,194 @@
 #!/usr/bin/env python3
+"""Unit tests for fail-closed exact-SHA release gate verification."""
 from __future__ import annotations
 
 import importlib.util
 import unittest
 from pathlib import Path
 
-spec = importlib.util.spec_from_file_location(
-    "check_exact_sha_gate",
-    Path(__file__).resolve().parent / "check-exact-sha-gate.py",
-)
+SCRIPT_ROOT = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPT_ROOT.parent.parent
+spec = importlib.util.spec_from_file_location("check_exact_sha_gate", SCRIPT_ROOT / "check-exact-sha-gate.py")
 assert spec and spec.loader
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 
+SHA = "a" * 40
+REQUIRED = ["TypeScript package"]
+
+
+def mk_run(**overrides):
+    base = {
+        "id": 101,
+        "run_number": 10,
+        "run_attempt": 1,
+        "head_sha": SHA,
+        "event": "push",
+        "head_branch": "main",
+        "status": "completed",
+        "conclusion": "success",
+        "created_at": "2026-12-30T00:00:00Z",
+    }
+    base.update(overrides)
+    return base
+
 
 class ExactShaGateTests(unittest.TestCase):
-    SHA = "a" * 40
-    JOBS = ["TypeScript SDK", "Python SDK"]
-
-    def test_accepts_exact_sha_with_all_required_jobs_passed(self) -> None:
+    def test_verifies_trusted_push_main_latest_run(self) -> None:
+        seen_attempt = []
         res = mod.evaluate_exact_sha_gate(
-            runs=[{"id": 42, "head_sha": self.SHA, "status": "completed", "conclusion": "success"}],
-            expected_sha=self.SHA,
-            required_jobs=self.JOBS,
-            fetch_jobs=lambda _rid: [{"name": n, "status": "completed", "conclusion": "success"} for n in self.JOBS],
+            [mk_run(id=101, run_attempt=2)],
+            SHA,
+            REQUIRED,
+            lambda _rid, att=None: (seen_attempt.append(att), [{"name": "TypeScript package", "status": "completed", "conclusion": "success"}])[1],
         )
         self.assertTrue(res["verified"])
-        self.assertEqual(res["run_id"], "42")
+        self.assertEqual(res["status"], "verified")
+        self.assertEqual(res["run_id"], "101")
+        self.assertEqual(res["attempt"], "2")
+        self.assertEqual(seen_attempt, [2])
 
-    def test_fails_closed_on_sha_or_job_mismatch(self) -> None:
-        self.assertFalse(
-            mod.evaluate_exact_sha_gate(
-                runs=[{"id": 42, "head_sha": "b" * 40, "status": "completed", "conclusion": "success"}],
-                expected_sha=self.SHA,
-                required_jobs=self.JOBS,
-                fetch_jobs=lambda _rid: [{"name": n, "status": "completed", "conclusion": "success"} for n in self.JOBS],
-            )["verified"]
+    def test_older_green_never_masks_newer_failed_or_in_flight(self) -> None:
+        failed = mod.evaluate_exact_sha_gate(
+            [
+                mk_run(id=101, run_number=10, status="completed", conclusion="success"),
+                mk_run(id=102, run_number=11, status="completed", conclusion="failure"),
+            ],
+            SHA,
+            REQUIRED,
+            lambda _rid, _att=None: [{"name": "TypeScript package", "status": "completed", "conclusion": "success"}],
         )
-        self.assertFalse(
-            mod.evaluate_exact_sha_gate(
-                runs=[{"id": 42, "head_sha": self.SHA, "status": "completed", "conclusion": "success"}],
-                expected_sha=self.SHA,
-                required_jobs=self.JOBS,
-                fetch_jobs=lambda _rid: [{"name": self.JOBS[0], "status": "completed", "conclusion": "success"}],
-            )["verified"]
+        self.assertFalse(failed["verified"])
+        self.assertEqual(failed["status"], "failed")
+        self.assertEqual(failed["run_id"], "102")
+
+        inflight = mod.evaluate_exact_sha_gate(
+            [
+                mk_run(id=101, run_number=10, status="completed", conclusion="success"),
+                mk_run(id=103, run_number=12, status="in_progress", conclusion=None),
+            ],
+            SHA,
+            REQUIRED,
+            lambda _rid, _att=None: [{"name": "TypeScript package", "status": "completed", "conclusion": "success"}],
         )
-        self.assertFalse(
+        self.assertFalse(inflight["verified"])
+        self.assertEqual(inflight["status"], "in_flight")
+        self.assertEqual(inflight["run_id"], "103")
+
+    def test_rejects_pr_event_foreign_branch_missing_job_and_api_error(self) -> None:
+        self.assertEqual(
             mod.evaluate_exact_sha_gate(
-                runs=[],
-                expected_sha="bad",
-                required_jobs=self.JOBS,
-                fetch_jobs=lambda _rid: [],
-            )["verified"]
+                [mk_run(event="pull_request", head_branch="feat/x")],
+                SHA,
+                REQUIRED,
+                lambda _rid, _att=None: [{"name": "TypeScript package", "status": "completed", "conclusion": "success"}],
+            )["status"],
+            "absent",
+        )
+        self.assertEqual(
+            mod.evaluate_exact_sha_gate(
+                [mk_run(event="push", head_branch="dev")],
+                SHA,
+                REQUIRED,
+                lambda _rid, _att=None: [{"name": "TypeScript package", "status": "completed", "conclusion": "success"}],
+            )["status"],
+            "absent",
+        )
+        self.assertEqual(
+            mod.evaluate_exact_sha_gate(
+                [mk_run(id=102)],
+                SHA,
+                REQUIRED,
+                lambda _rid, _att=None: [],
+            )["status"],
+            "failed",
         )
 
-    def test_waits_for_in_progress_run_and_fails_closed_on_failure_or_timeout(self) -> None:
-        polls = {"n": 0}
-        clock = {"t": 0.0}
+        def boom(_rid, _att=None):
+            raise RuntimeError("502")
 
-        def list_pass():
-            polls["n"] += 1
-            if polls["n"] < 3:
-                return [{"id": 99, "head_sha": self.SHA, "status": "in_progress", "conclusion": None}]
-            return [{"id": 99, "head_sha": self.SHA, "status": "completed", "conclusion": "success"}]
+        self.assertEqual(
+            mod.evaluate_exact_sha_gate([mk_run(id=103)], SHA, REQUIRED, boom)["status"],
+            "api_error",
+        )
+
+    def test_wait_handles_visibility_grace_and_fails_fast(self) -> None:
+        polls = [0]
+        clock = [0.0]
+
+        def list_runs():
+            polls[0] += 1
+            if polls[0] == 1:
+                return []
+            if polls[0] == 2:
+                return [mk_run(id=201, status="in_progress", conclusion=None)]
+            return [mk_run(id=201, status="completed", conclusion="success")]
 
         res = mod.evaluate_exact_sha_gate_with_wait(
-            list_runs=list_pass,
-            expected_sha=self.SHA,
-            required_jobs=self.JOBS,
-            fetch_jobs=lambda _rid: [{"name": n, "status": "completed", "conclusion": "success"} for n in self.JOBS],
+            list_runs,
+            SHA,
+            REQUIRED,
+            lambda _rid, _att=None: [{"name": "TypeScript package", "status": "completed", "conclusion": "success"}],
             wait_seconds=60.0,
             poll_interval_seconds=10.0,
-            sleep_fn=lambda s: clock.__setitem__("t", clock["t"] + s),
-            now_fn=lambda: clock["t"],
+            sleep_fn=lambda s: clock.__setitem__(0, clock[0] + s),
+            now_fn=lambda: clock[0],
         )
         self.assertTrue(res["verified"])
-        self.assertEqual(res["run_id"], "99")
         self.assertEqual(res["reason"], "exact-sha-verified-after-wait")
 
-        fail_polls = {"n": 0}
-        fail_clock = {"t": 0.0}
+        # Newer run fails -> stops immediately without waiting remaining budget
+        fpolls = [0]
+        fclock = [0.0]
+
+        def list_fail():
+            fpolls[0] += 1
+            if fpolls[0] == 1:
+                return [
+                    mk_run(id=200, run_number=1, status="completed", conclusion="success"),
+                    mk_run(id=202, run_number=2, status="in_progress", conclusion=None),
+                ]
+            return [
+                mk_run(id=200, run_number=1, status="completed", conclusion="success"),
+                mk_run(id=202, run_number=2, status="completed", conclusion="failure"),
+            ]
+
         res_fail = mod.evaluate_exact_sha_gate_with_wait(
-            list_runs=lambda: (
-                fail_polls.__setitem__("n", fail_polls["n"] + 1)
-                or (
-                    [{"id": 100, "head_sha": self.SHA, "status": "in_progress", "conclusion": None}]
-                    if fail_polls["n"] == 1
-                    else [{"id": 100, "head_sha": self.SHA, "status": "completed", "conclusion": "failure"}]
-                )
-            ),
-            expected_sha=self.SHA,
-            required_jobs=self.JOBS,
-            fetch_jobs=lambda _rid: [],
-            wait_seconds=300.0,
+            list_fail,
+            SHA,
+            REQUIRED,
+            lambda _rid, _att=None: [{"name": "TypeScript package", "status": "completed", "conclusion": "success"}],
+            wait_seconds=600.0,
             poll_interval_seconds=15.0,
-            sleep_fn=lambda s: fail_clock.__setitem__("t", fail_clock["t"] + s),
-            now_fn=lambda: fail_clock["t"],
+            sleep_fn=lambda s: fclock.__setitem__(0, fclock[0] + s),
+            now_fn=lambda: fclock[0],
         )
         self.assertFalse(res_fail["verified"])
-        self.assertEqual(fail_polls["n"], 2)
+        self.assertEqual(res_fail["status"], "failed")
+        self.assertEqual(fpolls[0], 2)
 
-        t_clock = {"t": 0.0}
-        res_to = mod.evaluate_exact_sha_gate_with_wait(
-            list_runs=lambda: [{"id": 101, "head_sha": self.SHA, "status": "queued", "conclusion": None}],
-            expected_sha=self.SHA,
-            required_jobs=self.JOBS,
-            fetch_jobs=lambda _rid: [],
-            wait_seconds=30.0,
-            poll_interval_seconds=15.0,
-            sleep_fn=lambda s: t_clock.__setitem__("t", t_clock["t"] + s),
-            now_fn=lambda: t_clock["t"],
+        # Blocking rules + workflow contract assertions
+        self.assertTrue(mod.should_block_release({"status": "failed"}, fail_on_failed_gate=True))
+        self.assertTrue(mod.should_block_release({"status": "api_error"}, fail_on_api_error=True))
+        self.assertTrue(mod.should_block_release({"status": "timeout"}, fail_on_timeout=True))
+        self.assertFalse(
+            mod.should_block_release(
+                {"status": "absent"},
+                fail_on_failed_gate=True,
+                fail_on_api_error=True,
+                fail_on_timeout=True,
+            )
         )
-        self.assertFalse(res_to["verified"])
-        self.assertEqual(res_to["reason"], "wait-timeout")
+
+        tag_yml = (REPO_ROOT / ".github/workflows/tag-release-from-merge.yml").read_text(encoding="utf-8")
+        pub_yml = (REPO_ROOT / ".github/workflows/publish.yml").read_text(encoding="utf-8")
+        self.assertIn("--event push --branch main", tag_yml)
+        self.assertIn("--fail-on-failed-gate", tag_yml)
+        self.assertIn("--event push --branch main", pub_yml)
+        self.assertIn("--fail-on-failed-gate", pub_yml)
+        self.assertIn("--fail-on-api-error", pub_yml)
+        self.assertIn("--fail-on-timeout", pub_yml)
+        self.assertIn("typescript-verified-pack-", pub_yml)
 
 
 if __name__ == "__main__":
