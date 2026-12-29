@@ -71,7 +71,16 @@ def evaluate_exact_sha_gate(
     # Latest-run-wins: an older green run must never mask a newer failed or in-flight trusted run.
     latest = _sort_runs_newest_first(matching)[0]
     run_id = str(latest["id"])
-    attempt = str(latest.get("run_attempt") or 1)
+    raw_attempt = latest.get("run_attempt")
+    if isinstance(raw_attempt, bool) or not isinstance(raw_attempt, int) or raw_attempt < 1:
+        return {
+            "verified": False,
+            "status": "invalid",
+            "run_id": run_id,
+            "attempt": "",
+            "reason": "missing-or-invalid-run-attempt",
+        }
+    attempt = str(raw_attempt)
     status = str(latest.get("status") or "")
     conclusion = str(latest.get("conclusion") or "")
 
@@ -94,7 +103,7 @@ def evaluate_exact_sha_gate(
 
     try:
         try:
-            jobs = fetch_jobs(int(latest["id"]), latest.get("run_attempt"))
+            jobs = fetch_jobs(int(latest["id"]), raw_attempt)
         except TypeError:
             jobs = fetch_jobs(int(latest["id"]))
     except Exception as exc:
@@ -115,7 +124,14 @@ def evaluate_exact_sha_gate(
             "reason": "jobs-invalid-response",
         }
 
-    by_name = {j.get("name"): j for j in jobs if isinstance(j, dict) and j.get("name")}
+    by_name: dict[str, dict[str, Any]] = {}
+    for j in jobs:
+        if not isinstance(j, dict) or not j.get("name"):
+            continue
+        j_att = j.get("run_attempt")
+        if j_att is not None and j_att != raw_attempt:
+            continue
+        by_name[str(j["name"])] = j
     if not all(
         by_name.get(name, {}).get("status") == "completed"
         and by_name.get(name, {}).get("conclusion") == "success"
@@ -275,10 +291,9 @@ def main(argv: list[str] | None = None) -> int:
             res = {"verified": False, "status": "invalid", "run_id": "", "attempt": "", "reason": "invalid-arguments"}
         else:
             def _fetch_jobs(rid: int, attempt: Any = None) -> list[dict[str, Any]]:
-                if attempt:
-                    ep = f"/repos/{args.repo}/actions/runs/{rid}/attempts/{attempt}/jobs?per_page=100"
-                else:
-                    ep = f"/repos/{args.repo}/actions/runs/{rid}/jobs?per_page=100"
+                if isinstance(attempt, bool) or not isinstance(attempt, int) or attempt < 1:
+                    raise ValueError("missing-or-invalid-run-attempt")
+                ep = f"/repos/{args.repo}/actions/runs/{rid}/attempts/{attempt}/jobs?per_page=100"
                 return _gh_api_paginated(ep, "jobs", rem_timeout())
 
             res = evaluate_exact_sha_gate_with_wait(
