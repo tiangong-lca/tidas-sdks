@@ -20,8 +20,8 @@ checkPaths:
   - sdks/python/**
   - scripts/ci/**
   - .nvmrc
-lastReviewedAt: "2026-12-29"
-lastReviewedCommit: "86ef48e9aa51f24289419dab8f1492c49c7d7992"
+lastReviewedAt: 2026-12-30
+lastReviewedCommit: 9f5cd9a7fd5d3b1fb21a7cc18af95c9d83050194
 lastReviewedNote: "Replaced cargo install docpact with verified prebuilt 0.1.9 across workflows, moved non-release fast exit before docpact, and added fail-closed exact-SHA release gate deduplication."
 ---
 

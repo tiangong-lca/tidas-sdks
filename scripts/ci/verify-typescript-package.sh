@@ -97,6 +97,15 @@ echo "[typescript] pack verification"
         echo "error: final pack differs from the cold-consumer qualified archive" >&2
         exit 1
     fi
+    if [ -n "${TIDAS_SDK_EXPORT_PACK_DIR:-}" ]; then
+        mkdir -p "$TIDAS_SDK_EXPORT_PACK_DIR"
+        pack_basename="$(basename "${final_packs[0]}")"
+        cp "${final_packs[0]}" "$TIDAS_SDK_EXPORT_PACK_DIR/$pack_basename"
+        (
+            cd "$TIDAS_SDK_EXPORT_PACK_DIR"
+            sha256sum "$pack_basename" > SHA256SUMS
+        )
+    fi
 )
 
 echo "[typescript] verification complete"
