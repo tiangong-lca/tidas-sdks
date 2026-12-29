@@ -35,7 +35,6 @@ const TYPESCRIPT_WORKFLOWS = [
   'ci.yml',
   'publish.yml',
   'sync-from-tidas-tools.yml',
-  'tag-release-from-merge.yml',
 ];
 
 const PACKAGE_LOCKFILE_NAMES = new Set([
