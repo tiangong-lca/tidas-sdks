@@ -486,8 +486,10 @@ class PythonArtifactRoundtripTests(unittest.TestCase):
 
     def test_tag_release_from_merge_requires_exact_sha_ci_without_local_fallback(self):
         tag_wf = (REPO_ROOT / ".github/workflows/tag-release-from-merge.yml").read_text()
-        self.assertIn("--fail-on-absent", tag_wf)
+        for flag in ("--fail-on-failed-gate", "--fail-on-api-error", "--fail-on-timeout", "--fail-on-absent"):
+            self.assertIn(flag, tag_wf)
         self.assertIn("--require-job \"Python artifact roundtrip\"", tag_wf)
+        self.assertEqual(tag_wf.count("steps.exact_gate.outputs.exact_sha_gate_passed == 'true'"), 2)
         self.assertNotIn("verify-python-package.sh", tag_wf)
         self.assertNotIn("verify-typescript-package.sh", tag_wf)
 

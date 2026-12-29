@@ -186,6 +186,10 @@ class ExactShaGateTests(unittest.TestCase):
         pub_yml = (REPO_ROOT / ".github/workflows/publish.yml").read_text(encoding="utf-8")
         self.assertIn("--event push --branch main", tag_yml)
         self.assertIn("--fail-on-failed-gate", tag_yml)
+        self.assertIn("--fail-on-api-error", tag_yml)
+        self.assertIn("--fail-on-timeout", tag_yml)
+        self.assertIn("--fail-on-absent", tag_yml)
+        self.assertIn("steps.exact_gate.outputs.exact_sha_gate_passed == 'true'", tag_yml)
         self.assertNotIn("  tag-release:\n    runs-on: ubuntu-latest\n    env:\n      GH_TOKEN:", tag_yml)
         self.assertIn("--event push --branch main", pub_yml)
         self.assertIn("--fail-on-failed-gate", pub_yml)
@@ -196,6 +200,66 @@ class ExactShaGateTests(unittest.TestCase):
         self.assertIn("typescript-verified-pack-", pub_yml)
         self.assertIn("TIDAS_SDK_EXPORT_PACK_DIR", pub_yml)
         self.assertIn('pnpm publish "$VERIFIED_PACK_TARBALL"', pub_yml)
+
+    def test_missing_run_attempt_fails_closed_and_cli_blocks_all_unverified_states(self) -> None:
+        from unittest import mock
+
+        bad_run = mk_run(id=301)
+        bad_run.pop("run_attempt")
+        res = mod.evaluate_exact_sha_gate(
+            [bad_run],
+            SHA,
+            REQUIRED,
+            lambda _rid, _att=None: [{"name": "TypeScript package", "status": "completed", "conclusion": "success", "run_attempt": 2}],
+        )
+        self.assertFalse(res["verified"])
+        self.assertEqual(res["status"], "invalid")
+        self.assertEqual(res["attempt"], "")
+
+        # Job from mismatched attempt must never qualify a run
+        res_mismatch = mod.evaluate_exact_sha_gate(
+            [mk_run(id=302, run_attempt=2)],
+            SHA,
+            REQUIRED,
+            lambda _rid, _att=None: [{"name": "TypeScript package", "status": "completed", "conclusion": "success", "run_attempt": 1}],
+        )
+        self.assertFalse(res_mismatch["verified"])
+        self.assertEqual(res_mismatch["status"], "failed")
+
+        # Exercise main() with exact tag-release-from-merge.yml flags across all 6 statuses
+        base_argv = [
+            "--repo", "tiangong-lca/tidas-sdks",
+            "--workflow", "ci.yml",
+            "--sha", SHA,
+            "--event", "push",
+            "--branch", "main",
+            "--require-job", "TypeScript package",
+            "--fail-on-failed-gate",
+            "--fail-on-api-error",
+            "--fail-on-timeout",
+            "--fail-on-absent",
+        ]
+        for status, expected_rc in (
+            ("verified", 0),
+            ("failed", 1),
+            ("invalid", 1),
+            ("absent", 1),
+            ("api_error", 1),
+            ("timeout", 1),
+        ):
+            with mock.patch.object(
+                mod,
+                "evaluate_exact_sha_gate_with_wait",
+                return_value={
+                    "verified": status == "verified",
+                    "status": status,
+                    "run_id": "123",
+                    "attempt": "1" if status == "verified" else "",
+                    "reason": f"sim-{status}",
+                },
+            ):
+                rc = mod.main(base_argv)
+                self.assertEqual(rc, expected_rc, f"status={status}")
 
 
 if __name__ == "__main__":
