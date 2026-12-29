@@ -783,10 +783,37 @@ test('unit-aware water closure distinguishes 1000-fold apparent volume closure f
     liquid: 'seawater',
   });
 
-  // 1. Exact 1000-fold apparent volume error (1.5 m³ recorded instead of 0.0015 m³ = 1 kg product + 0.5 kg effluent)
+  const fullWaterContextPreimages = [
+    {
+      op: 'test' as const,
+      path: '/processDataSet/processInformation/dataSetInformation/common:UUID',
+      value: 'proc-water-scale',
+    },
+    {
+      op: 'test' as const,
+      path: '/processDataSet/administrativeInformation/publicationAndOwnership/common:dataSetVersion',
+      value: '01.00.000',
+    },
+    {
+      op: 'test' as const,
+      path: '/processDataSet/processInformation/quantitativeReference',
+      value: { '@type': 'Reference flow(s)', referenceToReferenceFlow: '0' },
+    },
+  ];
+  const fullWaterCollectionPreimages = [
+    {
+      op: 'test' as const,
+      path: '/processDataSet/exchanges/exchange',
+      value: [{ '@dataSetInternalID': '0' }],
+    },
+  ];
+
+  // 1. Exact 1000-fold apparent volume error with complete authorizing preimages
   const scaleReport = analyzeInventoryTriage({
     subject: { kind: 'process', id: 'proc-water-scale', version: '01.00.000' },
     referenceId: '0',
+    contextPreimages: fullWaterContextPreimages,
+    waterClosurePreimages: fullWaterCollectionPreimages,
     exchanges: [
       makeExchange({
         id: '0',
@@ -828,6 +855,35 @@ test('unit-aware water closure distinguishes 1000-fold apparent volume closure f
     replaceOps.map((op) => op.value),
     ['0.0015', '0.0015']
   );
+
+  // 1b. Normalized API WITHOUT complete closure preimages downgrades to review_required with zero ops
+  const unprotectedNormalized = analyzeInventoryTriage({
+    subject: { kind: 'process', id: 'proc-water-nopre', version: '01.00.000' },
+    referenceId: '0',
+    exchanges: [
+      makeExchange({
+        id: '0',
+        direction: 'Output',
+        resultingAmount: '1',
+        flow: productFlow,
+      }),
+      makeExchange({
+        id: '1',
+        direction: 'Input',
+        resultingAmount: '1.5',
+        flow: freshwaterFlow,
+      }),
+      makeExchange({
+        id: '2',
+        direction: 'Output',
+        resultingAmount: '0.5',
+        flow: effluentFlow,
+      }),
+    ],
+  });
+  assert.equal(unprotectedNormalized.state, 'review_required');
+  assert.equal(unprotectedNormalized.findings[0]!.rule, 'water_intake_scale');
+  assert.deepEqual(unprotectedNormalized.findings[0]!.operations, []);
 
   // 2. Duplicate exchange ID blocks safe repair -> review_required with zero ops
   const dupIdScale = analyzeInventoryTriage({
@@ -1550,7 +1606,7 @@ test('water closure enforces exact decimal preservation, complete isolation, out
     ],
   });
   assert.equal(unsafeInt.state, 'review_required');
-  assert.equal(unsafeInt.findings[0]!.rule, 'water_intake_scale');
+  assert.equal(unsafeInt.findings[0]!.rule, 'water_intake_unclosed');
   assert.deepEqual(unsafeInt.findings[0]!.operations, []);
 
   // 3. Near-closure mismatch (1.50000000001 vs 1.5) -> review_required (requires exact equality for deterministic fix)
@@ -1621,6 +1677,30 @@ test('water closure enforces exact decimal preservation, complete isolation, out
   const withElec = analyzeInventoryTriage({
     subject: { kind: 'process', id: 'proc-elec', version: '01.00.000' },
     referenceId: '0',
+    contextPreimages: [
+      {
+        op: 'test',
+        path: '/processDataSet/processInformation/dataSetInformation/common:UUID',
+        value: 'proc-elec',
+      },
+      {
+        op: 'test',
+        path: '/processDataSet/administrativeInformation/publicationAndOwnership/common:dataSetVersion',
+        value: '01.00.000',
+      },
+      {
+        op: 'test',
+        path: '/processDataSet/processInformation/quantitativeReference',
+        value: { '@type': 'Reference flow(s)', referenceToReferenceFlow: '0' },
+      },
+    ],
+    waterClosurePreimages: [
+      {
+        op: 'test',
+        path: '/processDataSet/exchanges/exchange',
+        value: [],
+      },
+    ],
     exchanges: [
       makeExchange({
         id: '0',
@@ -1953,4 +2033,493 @@ test('water closure enforces exact decimal preservation, complete isolation, out
     ],
   });
   assert.equal(validCountTag.state, 'deterministic_fix_hint');
+
+  // 10. Unicode case-folding (Turkish dotted İ) preserves exact UOM tag slicing
+  const unicodeValidTag = analyzeInventoryTriage({
+    subject: toxFlow.subject,
+    flow: toxFlow,
+    numberOfItems: numberOfItemsRef,
+    otherFlowUses: [
+      makeExchange({
+        id: '9',
+        flow: toxFlow,
+        direction: 'Input',
+        comment: 'İ [tg_io_uom_tag=Item(s)]',
+      }),
+    ],
+  });
+  assert.equal(unicodeValidTag.state, 'deterministic_fix_hint');
+
+  const unicodeNonCountTag = analyzeInventoryTriage({
+    subject: toxFlow.subject,
+    flow: toxFlow,
+    numberOfItems: numberOfItemsRef,
+    otherFlowUses: [
+      makeExchange({
+        id: '9',
+        flow: toxFlow,
+        direction: 'Input',
+        comment: 'İİİ [tg_io_uom_tag=kg] p',
+      }),
+    ],
+  });
+  assert.equal(unicodeNonCountTag.state, 'review_required');
+
+  // 11. Unsafe numeric integers on product OR effluent reject deterministic repair
+  const fullPreimages = {
+    contextPreimages: [
+      {
+        op: 'test' as const,
+        path: '/processDataSet/processInformation/dataSetInformation/common:UUID',
+        value: 'proc-unsafe-op',
+      },
+      {
+        op: 'test' as const,
+        path: '/processDataSet/administrativeInformation/publicationAndOwnership/common:dataSetVersion',
+        value: '01.00.000',
+      },
+      {
+        op: 'test' as const,
+        path: '/processDataSet/processInformation/quantitativeReference',
+        value: { '@type': 'Reference flow(s)', referenceToReferenceFlow: '0' },
+      },
+    ],
+    waterClosurePreimages: [
+      {
+        op: 'test' as const,
+        path: '/processDataSet/exchanges/exchange',
+        value: [],
+      },
+    ],
+  };
+  const unsafeProductInt = analyzeInventoryTriage({
+    subject: { kind: 'process', id: 'proc-unsafe-op', version: '01.00.000' },
+    referenceId: '0',
+    ...fullPreimages,
+    exchanges: [
+      makeExchange({
+        id: '0',
+        direction: 'Output',
+        resultingAmount: 9007199254740992,
+        flow: productFlow,
+      }),
+      makeExchange({
+        id: '1',
+        direction: 'Input',
+        resultingAmount: '9007199254740993',
+        flow: freshwaterFlow,
+      }),
+      makeExchange({
+        id: '2',
+        direction: 'Output',
+        resultingAmount: '1',
+        flow: effluentFlow,
+      }),
+    ],
+  });
+  assert.equal(unsafeProductInt.state, 'review_required');
+  assert.equal(
+    unsafeProductInt.findings.some((f) => f.state === 'deterministic_fix_hint'),
+    false
+  );
+
+  const unsafeEffluentInt = analyzeInventoryTriage({
+    subject: { kind: 'process', id: 'proc-unsafe-op', version: '01.00.000' },
+    referenceId: '0',
+    ...fullPreimages,
+    exchanges: [
+      makeExchange({
+        id: '0',
+        direction: 'Output',
+        resultingAmount: '1',
+        flow: productFlow,
+      }),
+      makeExchange({
+        id: '1',
+        direction: 'Input',
+        resultingAmount: '9007199254740993',
+        flow: freshwaterFlow,
+      }),
+      makeExchange({
+        id: '2',
+        direction: 'Output',
+        resultingAmount: 9007199254740992,
+        flow: effluentFlow,
+      }),
+    ],
+  });
+  assert.equal(unsafeEffluentInt.state, 'review_required');
+  assert.equal(
+    unsafeEffluentInt.findings.some(
+      (f) => f.state === 'deterministic_fix_hint'
+    ),
+    false
+  );
+
+  // 12. Duplicate outlet IDs cannot aggregate to conceal unclosed freshwater intake
+  const dupOutlets = analyzeInventoryTriage({
+    subject: { kind: 'process', id: 'proc-dup-outlets', version: '01.00.000' },
+    referenceId: '0',
+    exchanges: [
+      makeExchange({
+        id: '0',
+        direction: 'Output',
+        resultingAmount: '1',
+        flow: productFlow,
+      }),
+      makeExchange({
+        id: '1',
+        direction: 'Input',
+        resultingAmount: '5',
+        flow: freshwaterFlow,
+      }),
+      makeExchange({
+        id: '2',
+        direction: 'Output',
+        resultingAmount: '2500',
+        flow: effluentFlow,
+      }),
+      makeExchange({
+        id: '2',
+        direction: 'Output',
+        resultingAmount: '2500',
+        flow: effluentFlow,
+      }),
+    ],
+  });
+  assert.equal(dupOutlets.state, 'review_required');
+  assert.equal(dupOutlets.findings[0]!.rule, 'water_intake_unclosed');
+
+  // 13. Negative effluent with seawater input OR non-m3 freshwater input still escalates
+  const negEffluentWithSea = analyzeInventoryTriage({
+    subject: { kind: 'process', id: 'proc-neg-eff-sea', version: '01.00.000' },
+    referenceId: '0',
+    exchanges: [
+      makeExchange({
+        id: '0',
+        direction: 'Output',
+        resultingAmount: '1',
+        flow: productFlow,
+      }),
+      makeExchange({
+        id: '1',
+        direction: 'Input',
+        resultingAmount: '10',
+        flow: seawaterFlow,
+      }),
+      makeExchange({
+        id: '2',
+        direction: 'Output',
+        resultingAmount: '-1',
+        flow: effluentFlow,
+      }),
+    ],
+  });
+  assert.equal(negEffluentWithSea.state, 'review_required');
+  assert.equal(negEffluentWithSea.findings[0]!.rule, 'water_intake_unclosed');
+
+  // 14. Seawater input measured in incompatible unit (MJ) does NOT grant seawater exemption
+  const mjSeawater = makeFlow({
+    subject: {
+      kind: 'flow',
+      id: '11111111-1111-4111-8111-111111110099',
+      version: '01.00.000',
+    },
+    type: 'Elementary',
+    unit: 'MJ',
+    name: 'Water, salt, ocean',
+    liquid: 'seawater',
+  });
+  const badUnitSeaExempt = analyzeInventoryTriage({
+    subject: { kind: 'process', id: 'proc-mj-sea', version: '01.00.000' },
+    referenceId: '0',
+    exchanges: [
+      makeExchange({
+        id: '0',
+        direction: 'Output',
+        resultingAmount: '1',
+        flow: productFlow,
+      }),
+      makeExchange({
+        id: '1',
+        direction: 'Input',
+        resultingAmount: '5',
+        flow: freshwaterFlow,
+      }),
+      makeExchange({
+        id: '2',
+        direction: 'Input',
+        resultingAmount: '10',
+        flow: mjSeawater,
+      }),
+    ],
+  });
+  assert.equal(badUnitSeaExempt.state, 'review_required');
+  assert.equal(badUnitSeaExempt.findings[0]!.rule, 'water_intake_unclosed');
+
+  // 15. Compatible liquid outlet units (m3, t, L, g) close intake accurately
+  for (const [unit, amount] of [
+    ['m3', '4.5'],
+    ['t', '4.5'],
+    ['L', '4500'],
+    ['g', '4500000'],
+  ] as const) {
+    const unitEff = makeFlow({
+      subject: {
+        kind: 'flow',
+        id: `11111111-1111-4111-8111-1111111111${unit.length}0`,
+        version: '01.00.000',
+      },
+      type: 'Waste',
+      unit,
+      name: 'Wastewater',
+      liquid: 'effluent',
+    });
+    const res = analyzeInventoryTriage({
+      subject: {
+        kind: 'process',
+        id: `proc-eff-${unit}`,
+        version: '01.00.000',
+      },
+      referenceId: '0',
+      exchanges: [
+        makeExchange({
+          id: '0',
+          direction: 'Output',
+          resultingAmount: '1',
+          flow: productFlow,
+        }),
+        makeExchange({
+          id: '1',
+          direction: 'Input',
+          resultingAmount: '5',
+          flow: freshwaterFlow,
+        }),
+        makeExchange({
+          id: '2',
+          direction: 'Output',
+          resultingAmount: amount,
+          flow: unitEff,
+        }),
+      ],
+    });
+    assert.equal(res.state, 'pass', `effluent unit=${unit} should close`);
+  }
+});
+
+test('analyzeTidasInventoryTriage rejects saline groundwater, solid water, missing QR @type, and reads raw process name for boundary', () => {
+  const ugKgId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa1001';
+  const ugM3Id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa1002';
+  const fpMassId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbb1001';
+  const fpVolId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbb1002';
+  const prodId = 'cccccccc-cccc-4ccc-8ccc-cccccccc1001';
+  const waterId = 'cccccccc-cccc-4ccc-8ccc-cccccccc1002';
+  const wasteId = 'cccccccc-cccc-4ccc-8ccc-cccccccc1003';
+
+  const makeUg = (id: string, unit: string) => ({
+    unitGroupDataSet: {
+      unitGroupInformation: {
+        dataSetInformation: { 'common:UUID': id },
+        quantitativeReference: { referenceToReferenceUnit: '0' },
+      },
+      administrativeInformation: {
+        publicationAndOwnership: { 'common:dataSetVersion': '01.00.000' },
+      },
+      units: {
+        unit: [{ '@dataSetInternalID': '0', name: unit, meanValue: '1' }],
+      },
+    },
+  });
+  const makeFp = (id: string, name: string, ugId: string) => ({
+    flowPropertyDataSet: {
+      flowPropertiesInformation: {
+        dataSetInformation: {
+          'common:UUID': id,
+          'common:name': [{ '@xml:lang': 'en', '#text': name }],
+        },
+        quantitativeReference: {
+          referenceToReferenceUnitGroup: {
+            '@refObjectId': ugId,
+            '@version': '01.00.000',
+          },
+        },
+      },
+      administrativeInformation: {
+        publicationAndOwnership: { 'common:dataSetVersion': '01.00.000' },
+      },
+    },
+  });
+  const makeFlowDoc = (
+    id: string,
+    baseName: string,
+    typeOfDataSet: string,
+    fpId: string,
+    flowPropertiesText?: string
+  ) => ({
+    flowDataSet: {
+      flowInformation: {
+        dataSetInformation: {
+          'common:UUID': id,
+          name: {
+            baseName: [{ '@xml:lang': 'en', '#text': baseName }],
+            ...(flowPropertiesText
+              ? {
+                  flowProperties: [
+                    { '@xml:lang': 'en', '#text': flowPropertiesText },
+                  ],
+                }
+              : {}),
+          },
+        },
+        quantitativeReference: { referenceToReferenceFlowProperty: '0' },
+      },
+      modellingAndValidation: { LCIMethod: { typeOfDataSet } },
+      administrativeInformation: {
+        publicationAndOwnership: { 'common:dataSetVersion': '01.00.000' },
+      },
+      flowProperties: {
+        flowProperty: [
+          {
+            '@dataSetInternalID': '0',
+            meanValue: '1',
+            referenceToFlowPropertyDataSet: {
+              '@type': 'flow property data set',
+              '@refObjectId': fpId,
+              '@version': '01.00.000',
+            },
+          },
+        ],
+      },
+    },
+  });
+
+  const baseRefs = [
+    makeUg(ugKgId, 'kg'),
+    makeUg(ugM3Id, 'm3'),
+    makeFp(fpMassId, 'Mass', ugKgId),
+    makeFp(fpVolId, 'Volume', ugM3Id),
+    makeFlowDoc(prodId, 'Aqueous product', 'Product flow', fpMassId),
+    makeFlowDoc(waterId, 'Water, river', 'Elementary flow', fpVolId),
+    makeFlowDoc(wasteId, 'Wastewater', 'Waste flow', fpMassId),
+  ];
+
+  const baseProc = {
+    processDataSet: {
+      processInformation: {
+        dataSetInformation: {
+          'common:UUID': '90909090-9090-4090-8090-909090901001',
+          name: {
+            baseName: [{ '@xml:lang': 'en', '#text': 'Aqueous mixing' }],
+          },
+        },
+        quantitativeReference: {
+          '@type': 'Reference flow(s)',
+          referenceToReferenceFlow: '0',
+        },
+      },
+      administrativeInformation: {
+        publicationAndOwnership: { 'common:dataSetVersion': '01.00.000' },
+      },
+      exchanges: {
+        exchange: [
+          {
+            '@dataSetInternalID': '0',
+            exchangeDirection: 'Output',
+            resultingAmount: '1',
+            referenceToFlowDataSet: {
+              '@type': 'flow data set',
+              '@refObjectId': prodId,
+              '@version': '01.00.000',
+            },
+          },
+          {
+            '@dataSetInternalID': '1',
+            exchangeDirection: 'Input',
+            resultingAmount: '1.5',
+            referenceToFlowDataSet: {
+              '@type': 'flow data set',
+              '@refObjectId': waterId,
+              '@version': '01.00.000',
+            },
+          },
+          {
+            '@dataSetInternalID': '2',
+            exchangeDirection: 'Output',
+            resultingAmount: '0.5',
+            referenceToFlowDataSet: {
+              '@type': 'flow data set',
+              '@refObjectId': wasteId,
+              '@version': '01.00.000',
+            },
+          },
+        ],
+      },
+    },
+  };
+
+  // Saline / brackish / solid / distribution flows must NOT trigger freshwater scaling
+  const excludedFlows: Array<[string, string, string | undefined]> = [
+    ['cccccccc-cccc-4ccc-8ccc-cccccccc1010', 'Saline groundwater', undefined],
+    ['cccccccc-cccc-4ccc-8ccc-cccccccc1011', 'Groundwater, saline', undefined],
+    ['cccccccc-cccc-4ccc-8ccc-cccccccc1012', 'Brackish groundwater', undefined],
+    ['cccccccc-cccc-4ccc-8ccc-cccccccc1013', 'Groundwater', 'saline'],
+    ['cccccccc-cccc-4ccc-8ccc-cccccccc1014', 'Water, solid', undefined],
+    ['cccccccc-cccc-4ccc-8ccc-cccccccc1015', 'Water, saltwater', undefined],
+    [
+      'cccccccc-cccc-4ccc-8ccc-cccccccc1016',
+      'Tap water distribution',
+      undefined,
+    ],
+  ];
+  for (const [id, name, fpText] of excludedFlows) {
+    const p = structuredClone(baseProc);
+    p.processDataSet.exchanges.exchange[1]!.referenceToFlowDataSet[
+      '@refObjectId'
+    ] = id;
+    const res = analyzeTidasInventoryTriage({
+      document: p,
+      referenceDocuments: [
+        ...baseRefs,
+        makeFlowDoc(id, name, 'Elementary flow', fpVolId, fpText),
+      ],
+    });
+    assert.equal(
+      res.findings.some((f) => f.rule === 'water_intake_scale'),
+      false,
+      `"${name}" (${fpText ?? ''}) must not authorize freshwater scaling`
+    );
+  }
+
+  // Missing or non-string quantitativeReference.@type downgrades raw repair to review_required
+  for (const badType of [undefined, []] as const) {
+    const p = structuredClone(baseProc);
+    const qr = p.processDataSet.processInformation
+      .quantitativeReference as Record<string, unknown>;
+    if (badType === undefined) {
+      delete qr['@type'];
+    } else {
+      qr['@type'] = badType;
+    }
+    const res = analyzeTidasInventoryTriage({
+      document: p,
+      referenceDocuments: baseRefs,
+    });
+    assert.equal(res.state, 'review_required');
+    assert.equal(res.findings[0]!.rule, 'water_intake_scale');
+    assert.deepEqual(res.findings[0]!.operations, []);
+  }
+
+  // Raw process name (e.g. "Yeast fermentation process") grants boundary exemption without functionalUnitOrOther
+  const fermentationProc = structuredClone(baseProc);
+  fermentationProc.processDataSet.processInformation.dataSetInformation.name.baseName =
+    [{ '@xml:lang': 'en', '#text': 'Yeast fermentation process' }];
+  fermentationProc.processDataSet.exchanges.exchange =
+    fermentationProc.processDataSet.exchanges.exchange.slice(0, 2);
+  fermentationProc.processDataSet.exchanges.exchange[1]!.resultingAmount =
+    '2500';
+  const fermRes = analyzeTidasInventoryTriage({
+    document: fermentationProc,
+    referenceDocuments: baseRefs,
+  });
+  assert.equal(fermRes.state, 'pass');
 });

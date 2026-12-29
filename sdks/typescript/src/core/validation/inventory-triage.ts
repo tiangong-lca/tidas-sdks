@@ -124,6 +124,8 @@ export type InventoryProcessTriageInput = {
   referenceMode?: 'reference_flows' | 'non_flow';
   exchanges: readonly InventoryExchangeEvidence[];
   authoredBasis?: string;
+  /** Optional process name used for physical boundary context without altering authored freight basis. */
+  processName?: string;
   activity?: 'ground' | 'aviation';
   boundary?: InventoryTriageBoundary;
   numberOfItems?: InventoryTriageReference;
@@ -276,14 +278,16 @@ const WATER_BOUNDARY_TEXT_PATTERN =
   /\b(?:desalinat(?:ion|ed|ing|e)?|seawater|sea\s+water|biological\s+growth|microalgae|ferment(?:ation|ing|ed)?|cultivat(?:ion|ing|ed)?|brine|concentrat(?:ion|ing|ed|or)?|refin(?:ing|ery|eries)|high[- ]purity|ultrapure|ultra[- ]pure|semiconductor|high[- ]energy)\b/iu;
 
 const NON_LIQUID_OR_SERVICE_WATER_PATTERN =
-  /\b(?:steam|vapou?r|gas(?:eous)?|frozen|ice|snow|heavy\s+water|peroxide|waterborne|waterproof|water[- ]based|treatment|service|supply\s+network|infrastructure|pipeline|pump|heater|cooler|bottle|tank)\b/iu;
-const BRINE_NAME_PATTERN = /\bbrine\b|\bwater\b.*\bsalt,\s*sole\b/iu;
+  /\b(?:steam|vapou?r|vapor|gas(?:eous)?|solid|frozen|ice|snow|heavy\s+water|peroxide|waterborne|waterproof|water[- ]based|treatment|service|distribution|supply\s+network|infrastructure|pipeline|pump|heater|cooler|bottle|tank)\b/iu;
+const WATER_FAMILY_PATTERN =
+  /\b(?:water|freshwater|groundwater|seawater|rainwater|wastewater|brine|effluent|leachate|sewage)\b/iu;
+const BRINE_NAME_PATTERN = /\b(?:brine|salt,\s*sole)\b/iu;
 const SEAWATER_NAME_PATTERN =
-  /\b(?:seawater|sea\s+water|ocean\s+water|saline\s+water|salt\s+water|brackish\s+water)\b|\bwater\b.*\b(?:salt|saline|ocean|marine|sea|brackish)\b/iu;
+  /\b(?:seawater|sea\s+water|ocean\s+water|saline|saltwater|salt\s+water|salt|brackish|ocean|marine)\b/iu;
 const EFFLUENT_NAME_PATTERN =
   /\b(?:wastewater|waste\s+water|effluent|leachate|sewage)\b/iu;
 const FRESHWATER_POSITIVE_NAME_PATTERN =
-  /\b(?:fresh\s*water|ground\s*water|tap\s+water|drinking\s+water|potable\s+water|surface\s+water|river\s+water|lake\s+water|well\s+water|rain\s*water|deionis(?:ed)?\s+water|deionized\s+water|demineralis(?:ed)?\s+water|demineralized\s+water|distilled\s+water|ultrapure\s+water|cooling\s+water|process\s+water|municipal\s+water)\b|^water(?:\s*[,(].*)?$/iu;
+  /\b(?:fresh\s*water|ground\s*water|tap\s+water|drinking\s+water|potable\s+water|surface\s+water|river\s+water|lake\s+water|well\s+water|rain\s*water|deionis(?:ed)?\s+water|deionized\s+water|demineralis(?:ed)?\s+water|demineralized\s+water|distilled\s+water|ultrapure\s+water|cooling\s+water|process\s+water|municipal\s+water)\b|^water(?:\s*,\s*(?:river|lake|well|surface|ground|unspecified(?:\s+natural\s+origin)?|cooling|turbine|fresh|tap|drinking|potable|rain|deionis(?:ed)?|deionized|demineralis(?:ed)?|demineralized|distilled|ultrapure|process|municipal|in\s+ground|liquid).*)?$|^water$/iu;
 const MASS_PROPERTY_PATTERN = /^mass\b|\bmass\s*\(/iu;
 const RADIONUCLIDE_KEYWORD_PATTERN =
   /\b(?:radon|radium|uranium|thorium|cesium|caesium|strontium|tritium|carbon-14|cobalt-60|iodine-131|plutonium|americium|krypton-85|xenon-133|potassium-40|polonium|actinium|barium-140|ruthenium-106|radioactive|radionuclide)\b/iu;
@@ -424,6 +428,13 @@ type ExactDecimal = { coeff: bigint; exp: bigint };
 const MAX_DECIMAL_EXPONENT_ABS = 100n;
 
 function parseExactDecimal(value: unknown): ExactDecimal | null {
+  if (
+    typeof value === 'number' &&
+    (!Number.isFinite(value) ||
+      (Number.isInteger(value) && !Number.isSafeInteger(value)))
+  ) {
+    return null;
+  }
   const sig = normalizeDecimalSignature(value);
   if (!sig) return null;
   if (
@@ -509,7 +520,7 @@ function hasNonCountUomTag(comment: string): boolean {
     }
     const close = lower.indexOf(']', pos + 1);
     if (close === -1) return false;
-    const tagUnit = comment.slice(pos + 1, close).trim();
+    const tagUnit = lower.slice(pos + 1, close).trim();
     if (!tagUnit || !COUNT_UNIT_PATTERN.test(tagUnit)) {
       return true;
     }
@@ -1564,9 +1575,12 @@ export function analyzeInventoryTriage(
             invalidLiquidRows.push(row);
           }
         } else if (liquid !== undefined) {
-          if (classified.kind === 'positive') {
+          if (classified.kind === 'positive' && classified.value !== null) {
             anyOtherPositiveLiquidIn = true;
-            if (liquid === 'seawater' || liquid === 'brine') {
+            if (
+              (liquid === 'seawater' || liquid === 'brine') &&
+              convertLiquidOutletToKg(unitStr, classified.value) !== null
+            ) {
               anySeawaterOrBrinePositive = true;
             }
           } else if (classified.kind !== 'zero') {
@@ -1586,6 +1600,7 @@ export function analyzeInventoryTriage(
         amount: ExactDecimal;
       }> = [];
       let anyInvalidOrNegativeOtherOutput = false;
+      let anyInvalidLiquidOutput = false;
       for (const row of exchanges) {
         if (row === reference || row.direction !== 'Output') continue;
         const classified = classifyRowAmount(row);
@@ -1594,6 +1609,10 @@ export function analyzeInventoryTriage(
           positiveOtherOutputs.push({ row, amount: classified.value });
         } else {
           anyInvalidOrNegativeOtherOutput = true;
+          if (row.flow.liquid !== undefined) {
+            anyInvalidLiquidOutput = true;
+            invalidLiquidRows.push(row);
+          }
         }
       }
 
@@ -1676,12 +1695,38 @@ export function analyzeInventoryTriage(
               replacedDecimals.every(
                 (dec) => compareExactDecimals(dec, replacedDecimals[0]!) === 0
               );
+            const hasCollectionPreimage = (
+              processInput.waterClosurePreimages ?? []
+            ).some(
+              (op) =>
+                op.op === 'test' &&
+                op.path !== feed.pointer &&
+                isSameOrAncestorPointer(op.path, feed.pointer)
+            );
+            const hasUuidPreimage = processContextPreimages.some(
+              (op) => op.op === 'test' && /(?:UUID|identity|id)/iu.test(op.path)
+            );
+            const hasVersionPreimage = processContextPreimages.some(
+              (op) => op.op === 'test' && /version/iu.test(op.path)
+            );
+            const hasQuantitativeReferencePreimage =
+              processContextPreimages.some(
+                (op) =>
+                  op.op === 'test' &&
+                  /(?:quantitativeReference|referenceToReferenceFlow)/iu.test(
+                    op.path
+                  )
+              );
             const subjectIdentityOk =
               subject.id.trim() !== '' &&
               subject.id !== 'unknown' &&
               subject.version.trim() !== '' &&
               subject.version !== 'unknown' &&
-              processInput.waterClosurePreimageIncomplete !== true;
+              processInput.waterClosurePreimageIncomplete !== true &&
+              hasCollectionPreimage &&
+              hasUuidPreimage &&
+              hasVersionPreimage &&
+              hasQuantitativeReferencePreimage;
             const uniqueIdsOk =
               !hasAnyDuplicateExchangeId &&
               hasUniqueExchangeId(reference) &&
@@ -1725,16 +1770,21 @@ export function analyzeInventoryTriage(
         const hasInvalidQuantity =
           anyInvalidFreshwater ||
           anyInvalidOtherLiquidIn ||
-          anyInvalidOrNegativeOtherOutput;
-        if (
-          (freshwaterInlets.length > 0 || anyInvalidOtherLiquidIn) &&
-          hasInvalidQuantity
-        ) {
+          anyInvalidLiquidOutput ||
+          (freshwaterInlets.length > 0 && anyInvalidOrNegativeOtherOutput);
+        if (hasInvalidQuantity) {
           addFinding(
             'water_intake_unclosed',
             'review_required',
-            freshwaterInlets.length > 0 ? freshwaterInlets : invalidLiquidRows,
+            invalidLiquidRows.length > 0 ? invalidLiquidRows : freshwaterInlets,
             'Water closure cannot be verified because one or more liquid inputs or outputs have invalid, negative, conflicting, or variable-bound quantities.'
+          );
+        } else if (freshwaterInlets.length > 0 && hasAnyDuplicateExchangeId) {
+          addFinding(
+            'water_intake_unclosed',
+            'review_required',
+            freshwaterInlets,
+            'Water closure cannot be verified because duplicate exchange internal IDs prevent unambiguous outlet aggregation.'
           );
         } else if (freshwaterInlets.length > 0) {
           let corroboratedLiquidOutletsKg: ExactDecimal = {
@@ -1769,6 +1819,7 @@ export function analyzeInventoryTriage(
           } else {
             const boundaryText = [
               processInput.authoredBasis,
+              processInput.processName,
               reference.flow.name,
               reference.comment,
             ]
@@ -2201,7 +2252,10 @@ function inferFlowMetadataFromTidas(
 
   let liquid: InventoryFlowEvidence['liquid'];
   const trimmedName = flowName.trim();
-  if (!NON_LIQUID_OR_SERVICE_WATER_PATTERN.test(trimmedName)) {
+  if (
+    WATER_FAMILY_PATTERN.test(trimmedName) &&
+    !NON_LIQUID_OR_SERVICE_WATER_PATTERN.test(trimmedName)
+  ) {
     if (BRINE_NAME_PATTERN.test(trimmedName)) {
       liquid = 'brine';
     } else if (SEAWATER_NAME_PATTERN.test(trimmedName)) {
@@ -2774,6 +2828,21 @@ export function analyzeTidasInventoryTriage(
   }
 
   const authoredBasis = readLocalizedText(qr?.functionalUnitOrOther);
+  const procDsi =
+    info && isRecord(info.dataSetInformation)
+      ? info.dataSetInformation
+      : undefined;
+  const procNameObj =
+    procDsi && isRecord(procDsi.name) ? procDsi.name : undefined;
+  const processName = [
+    readEnglishPreferredText(procNameObj?.baseName),
+    readEnglishPreferredText(procNameObj?.treatmentStandardsRoutes),
+    readEnglishPreferredText(procNameObj?.mixAndLocationTypes),
+    readEnglishPreferredText(procNameObj?.functionalUnitFlowProperties),
+  ]
+    .filter(Boolean)
+    .join(', ');
+  const qrTypeExplicitReferenceFlow = qrType === 'Reference flow(s)';
   const processContextPreimages: InventoryTriageOperation[] = [];
   if (procIdentity.id !== 'unknown' && procIdentity.version !== 'unknown') {
     processContextPreimages.push(
@@ -3100,6 +3169,7 @@ export function analyzeTidasInventoryTriage(
     procIdentity.id === 'unknown' ||
     procIdentity.version === 'unknown' ||
     qr === undefined ||
+    !qrTypeExplicitReferenceFlow ||
     rawExchanges === undefined;
 
   const baseReport = analyzeInventoryTriage({
@@ -3109,6 +3179,7 @@ export function analyzeTidasInventoryTriage(
     referenceMode,
     exchanges: resolvedExchanges,
     ...(authoredBasis ? { authoredBasis } : {}),
+    ...(processName ? { processName } : {}),
     ...(options.activity ? { activity: options.activity } : {}),
     ...(options.boundary ? { boundary: options.boundary } : {}),
     ...(options.numberOfItemsReference
