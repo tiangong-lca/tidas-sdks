@@ -208,12 +208,12 @@ const VERSION_PATTERN = /^\d{2}\.\d{2}(?:\.\d{3})?$/u;
 const IMPACT_PROPERTY_PATTERN =
   /\b(?:ctue|ctuh)\b|comparative\s+toxic|ecotoxicity|toxicity\s+equivalen|human\s+toxicity/iu;
 
-// Complete signed numeric + t*km token scanner (rejects partial matches inside 0.1 t*km or -1 t*km).
+// Complete signed numeric + t*km token scanner on whitespace-normalized text (linear-time, no backtracking).
 const TKM_TOKEN_PATTERN =
-  /(?<![\d.+-])(?:([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*|(?:per\s+))(?:t|tonne|tonnes|metric\s+tonne|metric\s+tonnes)\s*[*·⋅×-]?\s*km(?![\p{L}\p{N}/])|(?<![\d.+-])(?:([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*|(?:per\s+))tonne[- ]kilomet(?:re|er)s?(?![\p{L}\p{N}/])/giu;
+  /(?<![\d.+-])(?:([+-]?(?:\d+(?:\.\d+)?|\.\d+)) ?|(?:per ))(?:t|tonne|tonnes|metric tonne|metric tonnes)(?: ?[*·⋅×-] ?| )km(?![\p{L}\p{N}/])|(?<![\d.+-])(?:([+-]?(?:\d+(?:\.\d+)?|\.\d+)) ?|(?:per ))tonne[- ]kilomet(?:re|er)s?(?![\p{L}\p{N}/])/giu;
 
 const KGKM_ANY_MENTION_PATTERN =
-  /(?<![\p{L}])(?:kg\s*[*·⋅×-]?\s*km|kilogram[- ]kilomet(?:re|er)s?)(?![\p{L}\p{N}/])/iu;
+  /(?<![\p{L}])(?:kg(?: ?[*·⋅×-] ?| )km|kilogram[- ]kilomet(?:re|er)s?)(?![\p{L}\p{N}/])/iu;
 
 const REAGENT_COMMENT_PATTERN =
   /\b(?:reagent|solvent|consumed\s+as|reactant|feedstock)\b/iu;
@@ -238,7 +238,7 @@ const ACTIVITY_MENTION_PATTERN =
 const MASS_MENTION_PATTERN =
   /(?<![\d.+-])\d+(?:\.\d+)?\s*(?:kg|g|mg|t)(?![\p{L}\p{N}*/·⋅×-])/iu;
 const COUNT_UNIT_PATTERN = /^(?:item\(s\)|items?|p|unit|units|piece|pieces)$/iu;
-const KG_KM_UNIT_PATTERN = /^kg\s*[*·⋅×-]?\s*km$/iu;
+const KG_KM_UNIT_PATTERN = /^kg(?: ?[*·⋅×-] ?| )km$/iu;
 const M2_UNIT_PATTERN = /^m(?:\^?2|²)$/iu;
 const KG_UNIT_PATTERN = /^kg$/iu;
 // Unicode-safe dimensional unit mention guard (handles m³, m², g, mg, kg, L, etc.)
@@ -559,20 +559,21 @@ function analyzeAuthoredFreightBasis(text: string): {
   hasExactOneTkm: boolean;
   hasConflictingQuantityOrUnit: boolean;
 } {
-  if (!text.trim()) {
+  const normalized = text.trim().replace(/\s+/gu, ' ');
+  if (!normalized) {
     return {
       mentionsTkm: false,
       hasExactOneTkm: false,
       hasConflictingQuantityOrUnit: false,
     };
   }
-  const hasKgKm = KGKM_ANY_MENTION_PATTERN.test(text);
+  const hasKgKm = KGKM_ANY_MENTION_PATTERN.test(normalized);
   let mentionsTkm = false;
   let hasExactOneTkm = false;
   let hasNonOneTkm = false;
   TKM_TOKEN_PATTERN.lastIndex = 0;
   let match: RegExpExecArray | null;
-  while ((match = TKM_TOKEN_PATTERN.exec(text)) !== null) {
+  while ((match = TKM_TOKEN_PATTERN.exec(normalized)) !== null) {
     mentionsTkm = true;
     const rawNum = match[1] ?? match[2];
     if (rawNum === undefined) {
@@ -917,7 +918,9 @@ export function analyzeInventoryTriage(
             structured: { flow_type: flow.type, direction },
           }
         );
-      } else if (KG_KM_UNIT_PATTERN.test(flow.unit.trim())) {
+      } else if (
+        KG_KM_UNIT_PATTERN.test(flow.unit.trim().replace(/\s+/gu, ' '))
+      ) {
         const authoredText = [processInput.authoredBasis, reference.comment]
           .filter(
             (part): part is string => typeof part === 'string' && part !== ''
