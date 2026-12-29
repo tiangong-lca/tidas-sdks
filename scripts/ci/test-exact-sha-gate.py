@@ -171,6 +171,8 @@ class ExactShaGateTests(unittest.TestCase):
         self.assertTrue(mod.should_block_release({"status": "failed"}, fail_on_failed_gate=True))
         self.assertTrue(mod.should_block_release({"status": "api_error"}, fail_on_api_error=True))
         self.assertTrue(mod.should_block_release({"status": "timeout"}, fail_on_timeout=True))
+        self.assertTrue(mod.should_block_release({"status": "invalid"}))
+        self.assertTrue(mod.should_block_release({"status": "absent"}, fail_on_absent=True))
         self.assertFalse(
             mod.should_block_release(
                 {"status": "absent"},
@@ -184,11 +186,16 @@ class ExactShaGateTests(unittest.TestCase):
         pub_yml = (REPO_ROOT / ".github/workflows/publish.yml").read_text(encoding="utf-8")
         self.assertIn("--event push --branch main", tag_yml)
         self.assertIn("--fail-on-failed-gate", tag_yml)
+        self.assertNotIn("  tag-release:\n    runs-on: ubuntu-latest\n    env:\n      GH_TOKEN:", tag_yml)
         self.assertIn("--event push --branch main", pub_yml)
         self.assertIn("--fail-on-failed-gate", pub_yml)
         self.assertIn("--fail-on-api-error", pub_yml)
         self.assertIn("--fail-on-timeout", pub_yml)
+        self.assertIn("--fail-on-absent", pub_yml)
+        self.assertIn("git merge-base --is-ancestor", pub_yml)
         self.assertIn("typescript-verified-pack-", pub_yml)
+        self.assertIn("TIDAS_SDK_EXPORT_PACK_DIR", pub_yml)
+        self.assertIn('pnpm publish "$VERIFIED_PACK_TARBALL"', pub_yml)
 
 
 if __name__ == "__main__":

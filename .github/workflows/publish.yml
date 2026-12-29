@@ -20,6 +20,7 @@ jobs:
       exact_sha_gate_passed: ${{ steps.exact_gate.outputs.exact_sha_gate_passed }}
       exact_sha_gate_status: ${{ steps.exact_gate.outputs.exact_sha_gate_status }}
       exact_sha_gate_run_id: ${{ steps.exact_gate.outputs.exact_sha_gate_run_id }}
+      exact_sha_gate_attempt: ${{ steps.exact_gate.outputs.exact_sha_gate_attempt }}
 
     steps:
       - name: Check out repository
@@ -29,6 +30,15 @@ jobs:
 
       - name: Fetch main
         run: git fetch --force origin +refs/heads/main:refs/remotes/origin/main
+
+      - name: Verify release commit belongs to trusted main history
+        run: |
+          set -euo pipefail
+          release_head="$(git rev-list -n 1 "$GITHUB_REF_NAME")"
+          if ! git merge-base --is-ancestor "$release_head" origin/main; then
+            echo "::error::Release commit ${release_head} (${GITHUB_REF_NAME}) is not an ancestor of origin/main." >&2
+            exit 1
+          fi
 
       - name: Install verified prebuilt Docpact 0.1.9
         shell: bash
@@ -74,7 +84,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           release_head="$(git rev-list -n 1 "$GITHUB_REF_NAME")"
-          args=(--repo "$GITHUB_REPOSITORY" --workflow ci.yml --sha "$release_head" --event push --branch main --wait-seconds 480 --poll-interval 15 --fail-on-failed-gate --fail-on-api-error --fail-on-timeout)
+          args=(--repo "$GITHUB_REPOSITORY" --workflow ci.yml --sha "$release_head" --event push --branch main --wait-seconds 480 --poll-interval 15 --fail-on-failed-gate --fail-on-api-error --fail-on-timeout --fail-on-absent)
           if [[ "$GITHUB_REF_NAME" == typescript-v* ]]; then
             args+=(--require-job "TypeScript package")
           elif [[ "$GITHUB_REF_NAME" == python-v* ]]; then
@@ -110,55 +120,96 @@ jobs:
         run: python3 ./scripts/ci/release-version.py assert-unpublished --package typescript
 
       - name: Download verified cold-installed TypeScript archive from exact-SHA CI run
-        id: verified_pack
+        id: verified_pack_download
         if: needs.release-gate.outputs.exact_sha_gate_passed == 'true' && needs.release-gate.outputs.exact_sha_gate_run_id != ''
         env:
           GH_TOKEN: ${{ github.token }}
           CI_RUN_ID: ${{ needs.release-gate.outputs.exact_sha_gate_run_id }}
+          CI_RUN_ATTEMPT: ${{ needs.release-gate.outputs.exact_sha_gate_attempt }}
         run: |
           set -euo pipefail
           release_head="$(git rev-list -n 1 "$GITHUB_REF_NAME")"
           pack_dir="$RUNNER_TEMP/typescript-verified-pack"
           rm -rf "$pack_dir"
           mkdir -p "$pack_dir"
-          if ! gh run download "$CI_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "typescript-verified-pack-${release_head}" --dir "$pack_dir"; then
-            echo "::notice::Verified TypeScript archive artifact not available on run ${CI_RUN_ID}; falling back to full verify-typescript-package.sh."
-            echo "ready=false" >> "$GITHUB_OUTPUT"
+          artifact_name="typescript-verified-pack-${release_head}"
+          artifact_id="$(
+            gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${CI_RUN_ID}/artifacts?per_page=100" \
+              --jq "[.artifacts[] | select(.name == \"${artifact_name}\" and .expired == false and (.workflow_run.id | tostring) == \"${CI_RUN_ID}\")] | sort_by(.id) | last | .id // empty" \
+              2>/dev/null || true
+          )"
+          if [ -z "$artifact_id" ]; then
+            echo "::notice::Verified TypeScript archive ${artifact_name} unavailable or expired on run ${CI_RUN_ID} (attempt ${CI_RUN_ATTEMPT}); will rebuild and export verified archive via verify-typescript-package.sh."
+            echo "downloaded=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          zip_path="$RUNNER_TEMP/typescript-verified-pack-${artifact_id}.zip"
+          rm -f "$zip_path"
+          if ! gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${artifact_id}/zip" > "$zip_path"; then
+            echo "::notice::Failed to fetch artifact ${artifact_id}; will rebuild and export verified archive."
+            rm -f "$zip_path"
+            echo "downloaded=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          unzip -q -o "$zip_path" -d "$pack_dir"
+          rm -f "$zip_path"
+          echo "downloaded=true" >> "$GITHUB_OUTPUT"
+          echo "artifact_id=${artifact_id}" >> "$GITHUB_OUTPUT"
+
+      - name: Rebuild and export verified cold-installed TypeScript archive when CI artifact expired
+        if: steps.verified_pack_download.outputs.downloaded != 'true'
+        run: |
+          set -euo pipefail
+          pack_dir="$RUNNER_TEMP/typescript-verified-pack"
+          rm -rf "$pack_dir"
+          mkdir -p "$pack_dir"
+          TIDAS_SDK_EXPORT_PACK_DIR="$pack_dir" ./scripts/ci/verify-typescript-package.sh
+
+      - name: Verify exact single .tgz archive, SHA256SUMS binding, and package identity
+        id: verified_pack
+        run: |
+          set -euo pipefail
+          pack_dir="$RUNNER_TEMP/typescript-verified-pack"
           if [ ! -f "$pack_dir/SHA256SUMS" ] || [ -L "$pack_dir/SHA256SUMS" ]; then
-            echo "::error::Missing or invalid SHA256SUMS in verified TypeScript archive." >&2
+            echo "::error::Missing or invalid SHA256SUMS in verified TypeScript archive directory." >&2
+            exit 1
+          fi
+          sum_lines="$(wc -l < "$pack_dir/SHA256SUMS" | tr -d '[:space:]')"
+          if [ "$sum_lines" -ne 1 ]; then
+            echo "::error::Expected exactly 1 entry in SHA256SUMS, got ${sum_lines}." >&2
+            exit 1
+          fi
+          shopt -s nullglob
+          packs=("$pack_dir"/*.tgz)
+          if [ "${#packs[@]}" -ne 1 ] || [ ! -f "${packs[0]}" ] || [ -L "${packs[0]}" ]; then
+            echo "::error::Expected exactly one regular .tgz in verified TypeScript archive directory." >&2
+            exit 1
+          fi
+          pack_basename="$(basename "${packs[0]}")"
+          manifest_file="$(awk '{print $2}' "$pack_dir/SHA256SUMS" | sed 's/^\*//')"
+          if [ "$manifest_file" != "$pack_basename" ]; then
+            echo "::error::SHA256SUMS filename (${manifest_file}) does not match archive (${pack_basename})." >&2
             exit 1
           fi
           (cd "$pack_dir" && sha256sum -c SHA256SUMS)
-          packs=("$pack_dir"/*.tgz)
-          if [ "${#packs[@]}" -ne 1 ] || [ ! -f "${packs[0]}" ] || [ -L "${packs[0]}" ]; then
-            echo "::error::Expected exactly one regular .tgz in verified TypeScript archive." >&2
-            exit 1
-          fi
           expected_version="${GITHUB_REF_NAME#typescript-v}"
           packed_version="$(tar -xOzf "${packs[0]}" package/package.json | node -e "const p=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(p.name + '@' + p.version);")"
           if [ "$packed_version" != "@tiangong-lca/tidas-sdk@${expected_version}" ]; then
             echo "::error::Verified archive identity ${packed_version} does not match @tiangong-lca/tidas-sdk@${expected_version}." >&2
             exit 1
           fi
-          echo "ready=true" >> "$GITHUB_OUTPUT"
           echo "tarball=${packs[0]}" >> "$GITHUB_OUTPUT"
 
-      - name: Verify TypeScript package
-        if: steps.verified_pack.outputs.ready != 'true'
-        run: ./scripts/ci/verify-typescript-package.sh
-
-      - name: Publish to npm
+      - name: Publish verified .tgz archive to npm
         env:
-          VERIFIED_PACK_READY: ${{ steps.verified_pack.outputs.ready }}
           VERIFIED_PACK_TARBALL: ${{ steps.verified_pack.outputs.tarball }}
         run: |
-          if [ "$VERIFIED_PACK_READY" = "true" ]; then
-            pnpm publish "$VERIFIED_PACK_TARBALL" --access public --provenance --no-git-checks
-          else
-            pnpm --filter @tiangong-lca/tidas-sdk --fail-if-no-match publish --access public --provenance --no-git-checks
+          set -euo pipefail
+          if [ -z "$VERIFIED_PACK_TARBALL" ] || [ ! -f "$VERIFIED_PACK_TARBALL" ]; then
+            echo "::error::Refusing npm publication without verified .tgz archive." >&2
+            exit 1
           fi
+          pnpm publish "$VERIFIED_PACK_TARBALL" --access public --provenance --no-git-checks
 
   python-build:
     name: Build Python distributions

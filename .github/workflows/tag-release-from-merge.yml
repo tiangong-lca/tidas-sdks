@@ -12,8 +12,6 @@ permissions:
 jobs:
   tag-release:
     runs-on: ubuntu-latest
-    env:
-      GH_TOKEN: ${{ secrets.TIDAS_RELEASE_AUTOMATION_TOKEN }}
 
     steps:
       - name: Check out repository
@@ -37,6 +35,8 @@ jobs:
 
       - name: Validate automation token
         if: steps.release.outputs.any_changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.TIDAS_RELEASE_AUTOMATION_TOKEN }}
         run: |
           if [ -z "$GH_TOKEN" ]; then
             echo "error: missing TIDAS_RELEASE_AUTOMATION_TOKEN secret" >&2
@@ -156,6 +156,7 @@ jobs:
       - name: Create TypeScript release tag
         if: steps.release.outputs.typescript_changed == 'true'
         env:
+          GH_TOKEN: ${{ secrets.TIDAS_RELEASE_AUTOMATION_TOKEN }}
           TAG_NAME: ${{ steps.release.outputs.typescript_tag }}
           TARGET_SHA: ${{ github.sha }}
         run: |
@@ -172,6 +173,7 @@ jobs:
       - name: Create Python release tag
         if: steps.release.outputs.python_changed == 'true'
         env:
+          GH_TOKEN: ${{ secrets.TIDAS_RELEASE_AUTOMATION_TOKEN }}
           TAG_NAME: ${{ steps.release.outputs.python_tag }}
           TARGET_SHA: ${{ github.sha }}
         run: |
