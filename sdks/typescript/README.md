@@ -368,3 +368,16 @@ reviewable candidate when constructing or repairing a reference.
 When an exchange has no nonblank variable reference, its mean and resulting amounts must have the same exact decimal value. Signed zero, insignificant zeros and equivalent exponents compare equal. A conflict reports `process_exchange_amount_conflict` on the exchange’s `resultingAmount` field with both original values. Validation preserves the payload. A named variable may produce a different result. Scalar and reference field constraints still apply.
 
 Consumers reading partial exchange records can call `findProcessExchangeAmountConflict(exchange)` before converting quantities to numbers. It returns the conflict or `undefined`. The helper accepts finite numbers for legacy consumer records. ProcessSchema retains its TIDAS Real string contract.
+
+### Structural inventory triage (`inventory_triage.v1`)
+
+`analyzeInventoryTriage`, `analyzeTidasInventoryTriage`, and opt-in
+`applyInventoryTriageOperations` are pure, synchronous, side-effect-free APIs
+exported from the package root and `/core`. They execute independently of
+generated Zod structural schemas (`validateEnhanced()` and `strict` validation
+keep their existing behavior) and never mutate inputs or perform network/file I/O.
+
+- `analyzeInventoryTriage(input)` evaluates normalized structural evidence for a Process or standalone Flow and emits a four-state `inventory_triage.v1` report (`pass`, `deterministic_fix_hint`, `review_required`, `advisory_log`) with highest-severity aggregation and JSON-Pointer `test` + `replace` hint operations.
+- `analyzeTidasInventoryTriage(options)` accepts a raw TIDAS Process or Flow JSON document plus exact caller-supplied `Flow`, `FlowProperty`, and `UnitGroup` reference documents, computing exact JSON-Pointer paths without guessing missing references.
+- `applyInventoryTriageOperations(document, operations)` validates every `test` preimage atomically against a deep clone before applying any `replace`, failing closed on any preimage drift without mutating the original document.
+- Universal structural/physical rules cover unresolved quantitative references, elementary quantitative reference policy, provider-sign direction conflicts (`Product`/`Input`, `Waste`/`Output`), freight reference scale (`t*km` vs `kg*km`), non-elementary LCIA toxicity impact properties (`CTUe`), isotope/radioactivity-vs-mass mismatches, reagent consumption on emission interfaces, ground particulate compartment remapping (`PM2.5`/`PM10`), and equal-area land transformation `From`/`To` pairing with bidirectional same-flow protection. Corpus-specific cleaning heuristics belong in downstream operational tooling rather than the SDK.

@@ -31,8 +31,8 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: "2026-12-29"
-lastReviewedCommit: "86ef48e9aa51f24289419dab8f1492c49c7d7992"
+lastReviewedAt: 2026-12-29
+lastReviewedCommit: e01cdb2c6a3fd8fcdf2a36b23f26d13f5065d44b
 lastReviewedNote: "Replaced cargo install docpact with verified prebuilt 0.1.9 across workflows, moved non-release fast exit before docpact, and added fail-closed exact-SHA release gate deduplication."
 related:
   - .docpact/config.yaml
@@ -51,7 +51,7 @@ TypeScript 0.6.0 pins Zod 4.6.7 and uses public-spec Unicode code-point string b
 
 For the TypeScript package, that ownership now includes the machine-readable validation contract exposed by `validateEnhanced()`: downstream callers should expect a stable `validationIssues` array with normalized `code`, `path`, `severity`, optional `params`, and `rawCode`, rather than parsing raw Zod messages when stable behavior matters.
 
-The TypeScript SDK also owns `analyzeProcessSemantics()` as a separate, non-mutating consumer-policy API for allocation/reference interpretation, with exact caller-supplied Flow evidence and explicit per-check coverage. That separate API does not alter structural `strict` validation or generated public schemas. Its versioned policy is documented in the TypeScript package README. TypeScript and Python also expose the versioned Process exchange Flow name rule. It composes each language from the exact supplied Flow document and reports reference coverage separately from structural and allocation checks.
+The TypeScript SDK also owns `analyzeProcessSemantics()` as a separate, non-mutating consumer-policy API for allocation/reference interpretation, with exact caller-supplied Flow evidence and explicit per-check coverage. That separate API does not alter structural `strict` validation or generated public schemas. Its versioned policy is documented in the TypeScript package README. TypeScript and Python also expose the versioned Process exchange Flow name rule. It composes each language from the exact supplied Flow document and reports reference coverage separately from structural and allocation checks. TypeScript additionally exposes `analyzeInventoryTriage()`, `analyzeTidasInventoryTriage()`, and opt-in `applyInventoryTriageOperations()` for pure read-only structural inventory diagnostics (`inventory_triage.v1`) over normalized evidence or raw TIDAS JSON + exact resolved reference documents, keeping corpus-specific cleaning heuristics outside the SDK.
 
 The TypeScript SDK publishes spec-owned public definitions but no longer exports the former mixed runtime-ruleset getter or bundles its two legacy files. Its derived runtime lock preserves the verified upstream tools-lock identity while excluding those exact files. Consumer execution policy remains outside the SDK; Python's package boundary is unchanged.
 
