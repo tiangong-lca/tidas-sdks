@@ -476,13 +476,34 @@ class PythonArtifactRoundtripTests(unittest.TestCase):
                           "repository_dispatch:", "run-id:", "github-token:"):
             self.assertNotIn(forbidden, raw)
 
-    def test_uv_cache_policy_is_explicit_at_the_four_existing_sites(self):
-        for name in ("ci", "publish", "sync-from-tidas-tools", "tag-release-from-merge"):
+    def test_uv_cache_policy_is_explicit_at_the_existing_sites(self):
+        for name in ("ci", "publish", "sync-from-tidas-tools"):
             raw = (REPO_ROOT / ".github/workflows" / f"{name}.yml").read_text()
             with self.subTest(workflow=name):
                 self.assertEqual(raw.count("enable-cache: auto"), 1)
                 self.assertEqual(raw.count("prune-cache: false"), 1)
                 self.assertNotIn("enable-cache: true", raw)
+
+    def test_tag_release_from_merge_requires_exact_sha_ci_without_local_fallback(self):
+        tag_wf = (REPO_ROOT / ".github/workflows/tag-release-from-merge.yml").read_text()
+        self.assertIn("--fail-on-absent", tag_wf)
+        self.assertIn("--require-job \"Python artifact roundtrip\"", tag_wf)
+        self.assertNotIn("verify-python-package.sh", tag_wf)
+        self.assertNotIn("verify-typescript-package.sh", tag_wf)
+
+    def test_verified_pack_binds_sha_run_id_and_run_attempt(self):
+        ci_wf = (REPO_ROOT / ".github/workflows/ci.yml").read_text()
+        pub_wf = (REPO_ROOT / ".github/workflows/publish.yml").read_text()
+        self.assertIn(
+            "typescript-verified-pack-${{ github.sha }}-r${{ github.run_id }}-a${{ github.run_attempt }}",
+            ci_wf,
+        )
+        self.assertIn("BUILD_CONTEXT.json", ci_wf)
+        self.assertIn(
+            'artifact_name="typescript-verified-pack-${release_head}-r${CI_RUN_ID}-a${CI_RUN_ATTEMPT}"',
+            pub_wf,
+        )
+        self.assertIn("BUILD_CONTEXT.json", pub_wf)
 
 
 class PnpmWorkflowContractTests(unittest.TestCase):
@@ -490,7 +511,6 @@ class PnpmWorkflowContractTests(unittest.TestCase):
         "ci.yml",
         "publish.yml",
         "sync-from-tidas-tools.yml",
-        "tag-release-from-merge.yml",
     )
 
     def workflow_text(self, name: str) -> str:

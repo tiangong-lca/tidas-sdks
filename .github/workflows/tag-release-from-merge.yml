@@ -97,7 +97,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          args=(--repo "$GITHUB_REPOSITORY" --workflow ci.yml --sha "$GITHUB_SHA" --event push --branch main --wait-seconds 480 --poll-interval 15 --fail-on-failed-gate)
+          args=(--repo "$GITHUB_REPOSITORY" --workflow ci.yml --sha "$GITHUB_SHA" --event push --branch main --wait-seconds 900 --poll-interval 15 --fail-on-failed-gate --fail-on-absent)
           if [ "${{ steps.release.outputs.typescript_changed }}" = "true" ]; then
             args+=(--require-job "TypeScript package")
           fi
@@ -105,35 +105,6 @@ jobs:
             args+=(--require-job "Python package" --require-job "Python artifact roundtrip")
           fi
           python3 ./scripts/ci/check-exact-sha-gate.py "${args[@]}"
-
-      - name: Set up pnpm and Node.js
-        if: steps.release.outputs.typescript_changed == 'true' && steps.exact_gate.outputs.exact_sha_gate_passed != 'true'
-        uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
-        with:
-          runtime: node@24.19.0
-          install: false
-          cache: true
-
-      - name: Verify TypeScript package before release tag
-        if: steps.release.outputs.typescript_changed == 'true' && steps.exact_gate.outputs.exact_sha_gate_passed != 'true'
-        run: ./scripts/ci/verify-typescript-package.sh
-
-      - name: Set up Python
-        if: steps.release.outputs.python_changed == 'true' && steps.exact_gate.outputs.exact_sha_gate_passed != 'true'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.12'
-
-      - name: Set up uv
-        if: steps.release.outputs.python_changed == 'true' && steps.exact_gate.outputs.exact_sha_gate_passed != 'true'
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          enable-cache: auto
-          prune-cache: false
-
-      - name: Verify Python package before release tag
-        if: steps.release.outputs.python_changed == 'true' && steps.exact_gate.outputs.exact_sha_gate_passed != 'true'
-        run: ./scripts/ci/verify-python-package.sh
 
       - name: Check TypeScript registry version availability
         if: steps.release.outputs.typescript_changed == 'true'

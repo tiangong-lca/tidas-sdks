@@ -151,13 +151,25 @@ jobs:
       - name: Verify TypeScript package
         env:
           TIDAS_SDK_EXPORT_PACK_DIR: ${{ runner.temp }}/typescript-verified-pack
-        run: ./scripts/ci/verify-typescript-package.sh
+        run: |
+          set -euo pipefail
+          ./scripts/ci/verify-typescript-package.sh
+          python3 -c '
+          import json, os
+          out = os.path.join(os.environ["TIDAS_SDK_EXPORT_PACK_DIR"], "BUILD_CONTEXT.json")
+          with open(out, "w", encoding="utf-8") as fh:
+              json.dump({
+                  "sha": os.environ["GITHUB_SHA"],
+                  "run_id": os.environ["GITHUB_RUN_ID"],
+                  "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+              }, fh, indent=2)
+          '
 
       - name: Upload verified TypeScript package archive
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: typescript-verified-pack-${{ github.sha }}
+          name: typescript-verified-pack-${{ github.sha }}-r${{ github.run_id }}-a${{ github.run_attempt }}
           path: ${{ runner.temp }}/typescript-verified-pack/*
           if-no-files-found: error
           retention-days: 7

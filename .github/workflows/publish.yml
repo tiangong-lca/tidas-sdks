@@ -121,7 +121,7 @@ jobs:
 
       - name: Download verified cold-installed TypeScript archive from exact-SHA CI run
         id: verified_pack_download
-        if: needs.release-gate.outputs.exact_sha_gate_passed == 'true' && needs.release-gate.outputs.exact_sha_gate_run_id != ''
+        if: needs.release-gate.outputs.exact_sha_gate_passed == 'true' && needs.release-gate.outputs.exact_sha_gate_run_id != '' && needs.release-gate.outputs.exact_sha_gate_attempt != ''
         env:
           GH_TOKEN: ${{ github.token }}
           CI_RUN_ID: ${{ needs.release-gate.outputs.exact_sha_gate_run_id }}
@@ -132,14 +132,14 @@ jobs:
           pack_dir="$RUNNER_TEMP/typescript-verified-pack"
           rm -rf "$pack_dir"
           mkdir -p "$pack_dir"
-          artifact_name="typescript-verified-pack-${release_head}"
+          artifact_name="typescript-verified-pack-${release_head}-r${CI_RUN_ID}-a${CI_RUN_ATTEMPT}"
           artifact_id="$(
             gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${CI_RUN_ID}/artifacts?per_page=100" \
               --jq "[.artifacts[] | select(.name == \"${artifact_name}\" and .expired == false and (.workflow_run.id | tostring) == \"${CI_RUN_ID}\")] | sort_by(.id) | last | .id // empty" \
               2>/dev/null || true
           )"
           if [ -z "$artifact_id" ]; then
-            echo "::notice::Verified TypeScript archive ${artifact_name} unavailable or expired on run ${CI_RUN_ID} (attempt ${CI_RUN_ATTEMPT}); will rebuild and export verified archive via verify-typescript-package.sh."
+            echo "::notice::Verified TypeScript archive ${artifact_name} unavailable or expired on run ${CI_RUN_ID} attempt ${CI_RUN_ATTEMPT}; will rebuild and export verified archive via verify-typescript-package.sh."
             echo "downloaded=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -153,6 +153,21 @@ jobs:
           fi
           unzip -q -o "$zip_path" -d "$pack_dir"
           rm -f "$zip_path"
+          if [ ! -f "$pack_dir/BUILD_CONTEXT.json" ] || [ -L "$pack_dir/BUILD_CONTEXT.json" ]; then
+            echo "::error::Downloaded verified TypeScript archive ${artifact_id} is missing regular BUILD_CONTEXT.json." >&2
+            exit 1
+          fi
+          RELEASE_HEAD="$release_head" PACK_DIR="$pack_dir" python3 -c '
+          import json, os, sys
+          ctx = json.load(open(os.path.join(os.environ["PACK_DIR"], "BUILD_CONTEXT.json"), encoding="utf-8"))
+          expected = {
+              "sha": os.environ["RELEASE_HEAD"],
+              "run_id": os.environ["CI_RUN_ID"],
+              "run_attempt": os.environ["CI_RUN_ATTEMPT"],
+          }
+          if ctx != expected:
+              sys.exit(f"BUILD_CONTEXT.json mismatch: got {ctx!r}, expected {expected!r}")
+          '
           echo "downloaded=true" >> "$GITHUB_OUTPUT"
           echo "artifact_id=${artifact_id}" >> "$GITHUB_OUTPUT"
 
