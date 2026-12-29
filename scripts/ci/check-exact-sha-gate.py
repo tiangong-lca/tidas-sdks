@@ -218,17 +218,22 @@ def should_block_release(
     fail_on_failed_gate: bool = False,
     fail_on_api_error: bool = False,
     fail_on_timeout: bool = False,
+    fail_on_absent: bool = False,
 ) -> bool:
     status = res.get("status")
     return bool(
-        (fail_on_failed_gate and status == "failed")
+        status == "invalid"
+        or (fail_on_failed_gate and status == "failed")
         or (fail_on_api_error and status == "api_error")
         or (fail_on_timeout and status == "timeout")
+        or (fail_on_absent and status == "absent")
     )
 
 
 def _gh_api_paginated(endpoint: str, field: str, timeout_s: float = DEFAULT_API_TIMEOUT_S) -> list[dict[str, Any]]:
-    effective_timeout = max(5.0, min(DEFAULT_API_TIMEOUT_S, timeout_s))
+    if timeout_s <= 0.0:
+        raise TimeoutError("api-budget-exhausted")
+    effective_timeout = max(1.0, min(DEFAULT_API_TIMEOUT_S, timeout_s))
     out = subprocess.check_output(
         ["gh", "api", "--paginate", "--slurp", endpoint],
         text=True,
@@ -259,10 +264,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fail-on-failed-gate", action="store_true")
     parser.add_argument("--fail-on-api-error", action="store_true")
     parser.add_argument("--fail-on-timeout", action="store_true")
+    parser.add_argument("--fail-on-absent", action="store_true")
     args = parser.parse_args(argv)
 
-    deadline = time.monotonic() + max(DEFAULT_API_TIMEOUT_S, float(args.wait_seconds) + 30.0)
-    rem_timeout = lambda: max(5.0, deadline - time.monotonic())
+    deadline = time.monotonic() + max(DEFAULT_API_TIMEOUT_S, float(args.wait_seconds))
+    rem_timeout = lambda: deadline - time.monotonic()
 
     try:
         if not args.repo or not SHA40.match(args.sha):
@@ -307,6 +313,7 @@ def main(argv: list[str] | None = None) -> int:
         fail_on_failed_gate=args.fail_on_failed_gate,
         fail_on_api_error=args.fail_on_api_error,
         fail_on_timeout=args.fail_on_timeout,
+        fail_on_absent=args.fail_on_absent,
     ):
         print(
             f"::error::Exact-SHA CI gate blocked release (status={res['status']}, run_id={res['run_id'] or 'none'}, reason={res['reason']}).",

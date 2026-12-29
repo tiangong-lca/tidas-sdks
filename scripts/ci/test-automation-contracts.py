@@ -526,8 +526,11 @@ class PnpmWorkflowContractTests(unittest.TestCase):
         self.assertNotIn("NPM_TOKEN", typescript_publish_job)
         self.assertNotIn("NODE_AUTH_TOKEN", typescript_publish_job)
         self.assertIn(
-            "pnpm --filter @tiangong-lca/tidas-sdk --fail-if-no-match publish "
-            "--access public --provenance --no-git-checks",
+            'pnpm publish "$VERIFIED_PACK_TARBALL" --access public --provenance --no-git-checks',
+            publish,
+        )
+        self.assertNotIn(
+            "pnpm --filter @tiangong-lca/tidas-sdk --fail-if-no-match publish",
             publish,
         )
 
