@@ -299,7 +299,6 @@ const M2_UNIT_PATTERN = /^m(?:\^?2|²)$/iu;
 // Unicode-safe dimensional unit mention guard (handles m³, m², g, mg, kg, L, etc.)
 const NON_COUNT_DIMENSIONAL_COMMENT_PATTERN =
   /(?<![\d.+-])\d+(?:\.\d+)?\s*(?:m[³3]|m[²2]|cm[³3]|kg|mg|g|ml|l|litres?|liters?|mj|kwh|t|tonnes?)(?![\p{L}\p{N}/])/iu;
-const UOM_TAG_PATTERN = /\[tg_io_uom_tag\s*=\s*([^\]]*)\]/giu;
 
 const STATE_PRECEDENCE: readonly InventoryTriageState[] = [
   'review_required',
@@ -497,13 +496,24 @@ function formatExactDecimalText(dec: ExactDecimal): string {
 }
 
 function hasNonCountUomTag(comment: string): boolean {
-  UOM_TAG_PATTERN.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = UOM_TAG_PATTERN.exec(comment)) !== null) {
-    const tagUnit = (match[1] ?? '').trim();
+  const lower = comment.toLowerCase();
+  let cursor = 0;
+  while (cursor < lower.length) {
+    const start = lower.indexOf('[tg_io_uom_tag', cursor);
+    if (start === -1) return false;
+    let pos = start + '[tg_io_uom_tag'.length;
+    while (pos < lower.length && /\s/u.test(lower[pos]!)) pos++;
+    if (lower[pos] !== '=') {
+      cursor = start + 1;
+      continue;
+    }
+    const close = lower.indexOf(']', pos + 1);
+    if (close === -1) return false;
+    const tagUnit = comment.slice(pos + 1, close).trim();
     if (!tagUnit || !COUNT_UNIT_PATTERN.test(tagUnit)) {
       return true;
     }
+    cursor = close + 1;
   }
   return false;
 }
