@@ -507,7 +507,10 @@ class PnpmWorkflowContractTests(unittest.TestCase):
                 )
                 self.assertIn("runtime: node@24.19.0", raw)
                 self.assertIn("install: false", raw)
-                self.assertIn("cache: true", raw)
+                if name == "ci.yml":
+                    self.assertIn("cache: ${{ runner.environment == 'github-hosted' }}", raw)
+                else:
+                    self.assertIn("cache: true", raw)
                 self.assertNotIn("pnpm/action-setup", raw)
                 self.assertNotIn("actions/setup-node", raw)
                 self.assertNotIn("cache: npm", raw)
