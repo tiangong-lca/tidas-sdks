@@ -13,6 +13,11 @@ jobs:
   release-gate:
     name: Release Gate
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      exact_sha_gate_passed: ${{ steps.exact_gate.outputs.exact_sha_gate_passed }}
 
     steps:
       - name: Check out repository
@@ -61,6 +66,20 @@ jobs:
           release_base="$(git rev-parse "${release_head}^")"
           scripts/docpact-gate.sh --base "$release_base" --head "$release_head"
 
+      - name: Verify exact-SHA CI qualification for release deduplication
+        id: exact_gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          release_head="$(git rev-list -n 1 "$GITHUB_REF_NAME")"
+          args=(--repo "$GITHUB_REPOSITORY" --workflow ci.yml --sha "$release_head" --wait-seconds 300 --poll-interval 15)
+          if [[ "$GITHUB_REF_NAME" == typescript-v* ]]; then
+            args+=(--require-job "TypeScript package")
+          elif [[ "$GITHUB_REF_NAME" == python-v* ]]; then
+            args+=(--require-job "Python package" --require-job "Python artifact roundtrip")
+          fi
+          python3 ./scripts/ci/check-exact-sha-gate.py "${args[@]}"
+
   typescript-publish:
     name: Publish TypeScript package
     if: startsWith(github.ref_name, 'typescript-v')
@@ -88,10 +107,25 @@ jobs:
         run: python3 ./scripts/ci/release-version.py assert-unpublished --package typescript
 
       - name: Verify TypeScript package
+        if: needs.release-gate.outputs.exact_sha_gate_passed != 'true'
         run: ./scripts/ci/verify-typescript-package.sh
 
+      - name: Build verified TypeScript package for exact-SHA publish
+        if: needs.release-gate.outputs.exact_sha_gate_passed == 'true'
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter @tiangong-lca/tidas-sdk build
+          pnpm --filter @tiangong-lca/tidas-sdk --fail-if-no-match pack --dry-run >/dev/null
+
       - name: Publish to npm
-        run: pnpm --filter @tiangong-lca/tidas-sdk --fail-if-no-match publish --access public --provenance --no-git-checks
+        env:
+          EXACT_SHA_GATE_PASSED: ${{ needs.release-gate.outputs.exact_sha_gate_passed }}
+        run: |
+          if [ "$EXACT_SHA_GATE_PASSED" = "true" ]; then
+            pnpm --filter @tiangong-lca/tidas-sdk --fail-if-no-match publish --access public --provenance --no-git-checks --ignore-scripts
+          else
+            pnpm --filter @tiangong-lca/tidas-sdk --fail-if-no-match publish --access public --provenance --no-git-checks
+          fi
 
   python-build:
     name: Build Python distributions
