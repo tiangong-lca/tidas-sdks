@@ -20,7 +20,7 @@ checkPaths:
   - package.json
   - .docpact/config.yaml
 lastReviewedAt: 2026-12-29
-lastReviewedCommit: 2c9358f2863503c7057ffc2d1e437a2fd99c196c
+lastReviewedCommit: 5906cf9e951b1b21aec293afae252456b3939697
 lastReviewedNote: "Replaced cargo install docpact with verified prebuilt 0.1.9 across workflows, moved non-release fast exit before docpact, and added fail-closed exact-SHA release gate deduplication."
 related:
   - ../AGENTS.md

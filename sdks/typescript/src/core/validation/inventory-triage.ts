@@ -53,6 +53,18 @@ export type InventoryTriagePropertyEvidence = {
   contextPreimages?: readonly InventoryTriageOperation[];
 };
 
+export type InventoryTriageLiquidKind =
+  'freshwater' | 'seawater' | 'brine' | 'effluent';
+
+export type InventoryTriageBoundary =
+  | 'seawater'
+  | 'biological_growth'
+  | 'brine'
+  | 'concentration'
+  | 'refining'
+  | 'high_purity'
+  | 'high_energy';
+
 export type InventoryFlowEvidence = {
   subject: { kind: 'flow'; id: string; version: string };
   type: InventoryTriageFlowType;
@@ -68,6 +80,7 @@ export type InventoryFlowEvidence = {
     | 'resource';
   particle?: 'PM2.5' | 'PM10';
   land?: 'From' | 'To';
+  liquid?: InventoryTriageLiquidKind;
   characterizedDirection?: InventoryTriageDirection;
   /** Explicit caller-supplied conflict flag (e.g. from cross-corpus checks). */
   dimensionalConflict?: boolean;
@@ -87,6 +100,8 @@ export type InventoryExchangeEvidence = {
   meanAmount?: InventoryTriageAmount;
   resultingAmount?: InventoryTriageAmount;
   referenceToVariable?: string;
+  /** Explicit signal when raw amount or variable fields are present with malformed non-scalar types. */
+  rawAmountInvalid?: boolean;
   /** Optional explicit release-context classification when known locally. */
   releaseContext?: 'ground_clear' | 'uncertain';
   /** Optional explicit conflict signal from upstream callers/heuristics. */
@@ -109,11 +124,22 @@ export type InventoryProcessTriageInput = {
   referenceMode?: 'reference_flows' | 'non_flow';
   exchanges: readonly InventoryExchangeEvidence[];
   authoredBasis?: string;
+  /** Optional process name used for physical boundary context without altering authored freight basis. */
+  processName?: string;
   activity?: 'ground' | 'aviation';
+  boundary?: InventoryTriageBoundary;
   numberOfItems?: InventoryTriageReference;
   standardAir?: readonly InventoryStandardAirCandidate[];
   /** Additional occupied Output flow keys `(id@version)` discovered in raw exchanges before resolution. */
   occupiedOutputFlowKeys?: readonly string[];
+  /** Duplicate exchange internal IDs discovered in raw exchanges before resolution. */
+  duplicateExchangeIds?: readonly string[];
+  /** Explicit signal when one or more raw process exchanges could not be resolved. */
+  hasUnresolvedExchanges?: boolean;
+  /** Complete exchange-collection preimages protecting closure-based repairs. */
+  waterClosurePreimages?: readonly InventoryTriageOperation[];
+  /** Explicit signal when raw process identity/reference/exchange preimages are incomplete. */
+  waterClosurePreimageIncomplete?: boolean;
   /** Additional exact-flow observations supplied by caller (e.g. other datasets). */
   otherFlowUses?: readonly InventoryExchangeEvidence[];
   /** Authorizing process-level preimages (subject identity, quantitativeReference, etc.). */
@@ -190,6 +216,8 @@ export type TidasInventoryTriageOptions = {
   numberOfItemsReference?: InventoryTriageReference;
   /** Optional activity classification for particulate compartment remapping. */
   activity?: 'ground' | 'aviation';
+  /** Optional physical boundary exemption for unit-aware liquid-water closure. */
+  boundary?: InventoryTriageBoundary;
   /** Optional standard-air target Flow documents (must compose valid complete GlobalReference). */
   standardAirFlowDocuments?: readonly Record<string, unknown>[];
   /** Optional map of exact Flow `uuid@version` -> characterized direction for land transformation. */
@@ -228,6 +256,38 @@ const RADIOACTIVITY_UNIT_PATTERN = /^(?:[kmgμu]?bq|[mμu]?ci)$/iu;
 const RADIOACTIVITY_PROPERTY_PATTERN =
   /\b(?:radioactiv|radionuclide|nuclide\s+activity|activity\s*\(\s*radioactiv)/iu;
 const MASS_UNIT_PATTERN = /^(?:kg|g|mg|ug|μg|t|tonne|tonnes)$/iu;
+const KG_UNIT_PATTERN = /^kg$/iu;
+const TONNE_UNIT_PATTERN = /^(?:t|tonne|tonnes)$/iu;
+const LITER_UNIT_PATTERN = /^(?:l|litres?|liters?)$/iu;
+const GRAM_UNIT_PATTERN = /^g$/iu;
+const M3_UNIT_PATTERN = /^(?:m3|m³|cubic met(?:re|er)s?)$/iu;
+const ANCILLARY_NON_MATERIAL_UNIT_PATTERN =
+  /^(?:[kmg]?j|[kmg]?wh|wh|btu|kcal|km|m|m(?:\^?2|²)(?: ?[*·⋅×-]? ?a)?|ha|s|min|hr?|d|a|yr|kg(?: ?[*·⋅×-] ?| )km|t(?: ?[*·⋅×-] ?| )km|item\(s\)|items?|p|unit|units|piece|pieces|[kmgμu]?bq|[mμu]?ci)$/iu;
+
+const WATER_BOUNDARY_ALLOWLIST = new Set<InventoryTriageBoundary>([
+  'seawater',
+  'biological_growth',
+  'brine',
+  'concentration',
+  'refining',
+  'high_purity',
+  'high_energy',
+]);
+
+const WATER_BOUNDARY_TEXT_PATTERN =
+  /\b(?:desalinat(?:ion|ed|ing|e)?|seawater|sea\s+water|biological\s+growth|microalgae|ferment(?:ation|ing|ed)?|cultivat(?:ion|ing|ed)?|brine|concentrat(?:ion|ing|ed|or)?|refin(?:ing|ery|eries)|high[- ]purity|ultrapure|ultra[- ]pure|semiconductor|high[- ]energy)\b/iu;
+
+const NON_LIQUID_OR_SERVICE_WATER_PATTERN =
+  /\b(?:steam|vapou?r|vapor|gas(?:eous)?|solid|frozen|ice|snow|heavy\s+water|peroxide|waterborne|waterproof|water[- ]based|treatment|service|distribution|supply\s+network|infrastructure|pipeline|pump|heater|cooler|bottle|tank)\b/iu;
+const WATER_FAMILY_PATTERN =
+  /\b(?:water|freshwater|groundwater|seawater|rainwater|wastewater|brine|effluent|leachate|sewage)\b/iu;
+const BRINE_NAME_PATTERN = /\b(?:brine|salt,\s*sole)\b/iu;
+const SEAWATER_NAME_PATTERN =
+  /\b(?:seawater|sea\s+water|ocean\s+water|saline|saltwater|salt\s+water|salt|brackish|ocean|marine)\b/iu;
+const EFFLUENT_NAME_PATTERN =
+  /\b(?:wastewater|waste\s+water|effluent|leachate|sewage)\b/iu;
+const FRESHWATER_POSITIVE_NAME_PATTERN =
+  /\b(?:fresh\s*water|ground\s*water|tap\s+water|drinking\s+water|potable\s+water|surface\s+water|river\s+water|lake\s+water|well\s+water|rain\s*water|deionis(?:ed)?\s+water|deionized\s+water|demineralis(?:ed)?\s+water|demineralized\s+water|distilled\s+water|ultrapure\s+water|cooling\s+water|process\s+water|municipal\s+water)\b|^water(?:\s*,\s*(?:river|lake|well|surface|ground|unspecified(?:\s+natural\s+origin)?|cooling|turbine|fresh|tap|drinking|potable|rain|deionis(?:ed)?|deionized|demineralis(?:ed)?|demineralized|distilled|ultrapure|process|municipal|in\s+ground|liquid).*)?$|^water$/iu;
 const MASS_PROPERTY_PATTERN = /^mass\b|\bmass\s*\(/iu;
 const RADIONUCLIDE_KEYWORD_PATTERN =
   /\b(?:radon|radium|uranium|thorium|cesium|caesium|strontium|tritium|carbon-14|cobalt-60|iodine-131|plutonium|americium|krypton-85|xenon-133|potassium-40|polonium|actinium|barium-140|ruthenium-106|radioactive|radionuclide)\b/iu;
@@ -240,7 +300,6 @@ const MASS_MENTION_PATTERN =
 const COUNT_UNIT_PATTERN = /^(?:item\(s\)|items?|p|unit|units|piece|pieces)$/iu;
 const KG_KM_UNIT_PATTERN = /^kg(?: ?[*·⋅×-] ?| )km$/iu;
 const M2_UNIT_PATTERN = /^m(?:\^?2|²)$/iu;
-const KG_UNIT_PATTERN = /^kg$/iu;
 // Unicode-safe dimensional unit mention guard (handles m³, m², g, mg, kg, L, etc.)
 const NON_COUNT_DIMENSIONAL_COMMENT_PATTERN =
   /(?<![\d.+-])\d+(?:\.\d+)?\s*(?:m[³3]|m[²2]|cm[³3]|kg|mg|g|ml|l|litres?|liters?|mj|kwh|t|tonnes?)(?![\p{L}\p{N}/])/iu;
@@ -364,6 +423,193 @@ function decimalSignatureKey(
   return `${sig.coefficient}e${sig.exponent.toString()}`;
 }
 
+type ExactDecimal = { coeff: bigint; exp: bigint };
+
+const MAX_DECIMAL_EXPONENT_ABS = 100n;
+
+function parseExactDecimal(value: unknown): ExactDecimal | null {
+  if (
+    typeof value === 'number' &&
+    (!Number.isFinite(value) ||
+      (Number.isInteger(value) && !Number.isSafeInteger(value)))
+  ) {
+    return null;
+  }
+  const sig = normalizeDecimalSignature(value);
+  if (!sig) return null;
+  if (
+    sig.exponent > MAX_DECIMAL_EXPONENT_ABS ||
+    sig.exponent < -MAX_DECIMAL_EXPONENT_ABS
+  ) {
+    return null;
+  }
+  return { coeff: BigInt(sig.coefficient), exp: sig.exponent };
+}
+
+function pow10(n: bigint): bigint {
+  let result = 1n;
+  for (let i = 0n; i < n; i++) result *= 10n;
+  return result;
+}
+
+function alignDecimals(
+  a: ExactDecimal,
+  b: ExactDecimal
+): [bigint, bigint, bigint] {
+  const minExp = a.exp < b.exp ? a.exp : b.exp;
+  const aScaled = a.coeff * pow10(a.exp - minExp);
+  const bScaled = b.coeff * pow10(b.exp - minExp);
+  return [aScaled, bScaled, minExp];
+}
+
+function addExactDecimals(a: ExactDecimal, b: ExactDecimal): ExactDecimal {
+  const [as, bs, minExp] = alignDecimals(a, b);
+  return { coeff: as + bs, exp: minExp };
+}
+
+function compareExactDecimals(a: ExactDecimal, b: ExactDecimal): number {
+  const [as, bs] = alignDecimals(a, b);
+  return as < bs ? -1 : as > bs ? 1 : 0;
+}
+
+function absBigInt(value: bigint): bigint {
+  return value < 0n ? -value : value;
+}
+
+function matchWaterMass(a: ExactDecimal, b: ExactDecimal): boolean {
+  const [as, bs] = alignDecimals(a, b);
+  const diff = absBigInt(as - bs);
+  const scale = absBigInt(as) > absBigInt(bs) ? absBigInt(as) : absBigInt(bs);
+  return diff * 10_000_000_000n <= scale;
+}
+
+function formatExactDecimalText(dec: ExactDecimal): string {
+  if (dec.coeff === 0n) return '0';
+  const negative = dec.coeff < 0n;
+  let digits = absBigInt(dec.coeff).toString();
+  let exp = dec.exp;
+  while (digits.endsWith('0') && digits.length > 1) {
+    digits = digits.slice(0, -1);
+    exp += 1n;
+  }
+  let text: string;
+  if (exp >= 0n) {
+    text = digits + '0'.repeat(Number(exp));
+  } else {
+    const shift = Number(-exp);
+    if (shift >= digits.length) {
+      text = `0.${'0'.repeat(shift - digits.length)}${digits}`;
+    } else {
+      text = `${digits.slice(0, digits.length - shift)}.${digits.slice(digits.length - shift)}`;
+    }
+  }
+  return negative ? `-${text}` : text;
+}
+
+function hasNonCountUomTag(comment: string): boolean {
+  const lower = comment.toLowerCase();
+  let cursor = 0;
+  while (cursor < lower.length) {
+    const start = lower.indexOf('[tg_io_uom_tag', cursor);
+    if (start === -1) return false;
+    let pos = start + '[tg_io_uom_tag'.length;
+    while (pos < lower.length && /\s/u.test(lower[pos]!)) pos++;
+    if (lower[pos] !== '=') {
+      cursor = start + 1;
+      continue;
+    }
+    const close = lower.indexOf(']', pos + 1);
+    if (close === -1) return false;
+    const tagUnit = lower.slice(pos + 1, close).trim();
+    if (!tagUnit || !COUNT_UNIT_PATTERN.test(tagUnit)) {
+      return true;
+    }
+    cursor = close + 1;
+  }
+  return false;
+}
+
+function convertLiquidOutletToKg(
+  unit: string,
+  amount: ExactDecimal
+): ExactDecimal | null {
+  const trimmed = unit.trim();
+  if (KG_UNIT_PATTERN.test(trimmed)) return amount;
+  if (M3_UNIT_PATTERN.test(trimmed)) {
+    return { coeff: amount.coeff, exp: amount.exp + 3n };
+  }
+  if (TONNE_UNIT_PATTERN.test(trimmed)) {
+    return { coeff: amount.coeff, exp: amount.exp + 3n };
+  }
+  if (LITER_UNIT_PATTERN.test(trimmed)) return amount;
+  if (GRAM_UNIT_PATTERN.test(trimmed)) {
+    return { coeff: amount.coeff, exp: amount.exp - 3n };
+  }
+  return null;
+}
+
+function formatDecimalForOriginalAmount(
+  original: InventoryTriageAmount,
+  dec: ExactDecimal
+): { ok: true; value: InventoryTriageAmount } | { ok: false } {
+  if (dec.coeff <= 0n) return { ok: false };
+  const text = formatExactDecimalText(dec);
+  if (typeof original === 'string') {
+    const parsedBack = parseExactDecimal(text);
+    if (!parsedBack || parsedBack.coeff <= 0n) return { ok: false };
+    if (compareExactDecimals(parsedBack, dec) !== 0) return { ok: false };
+    return { ok: true, value: text };
+  }
+  if (
+    !Number.isFinite(original) ||
+    (Number.isInteger(original) && !Number.isSafeInteger(original))
+  ) {
+    return { ok: false };
+  }
+  const asNum = Number(text);
+  if (
+    !Number.isFinite(asNum) ||
+    asNum <= 0 ||
+    (Number.isInteger(asNum) && !Number.isSafeInteger(asNum))
+  ) {
+    return { ok: false };
+  }
+  const parsedBack = parseExactDecimal(asNum);
+  if (!parsedBack || compareExactDecimals(parsedBack, dec) !== 0) {
+    return { ok: false };
+  }
+  return { ok: true, value: asNum };
+}
+
+function classifyRowAmount(row: InventoryExchangeEvidence): {
+  kind: 'positive' | 'zero' | 'negative' | 'invalid';
+  value: ExactDecimal | null;
+} {
+  if (row.rawAmountInvalid === true) {
+    return { kind: 'invalid', value: null };
+  }
+  if (
+    row.referenceToVariable !== undefined &&
+    row.referenceToVariable.trim() !== ''
+  ) {
+    return { kind: 'invalid', value: null };
+  }
+  const hasMean = row.meanAmount !== undefined;
+  const hasRes = row.resultingAmount !== undefined;
+  if (!hasMean && !hasRes) return { kind: 'invalid', value: null };
+  const meanDec = hasMean ? parseExactDecimal(row.meanAmount) : null;
+  const resDec = hasRes ? parseExactDecimal(row.resultingAmount) : null;
+  if ((hasMean && !meanDec) || (hasRes && !resDec))
+    return { kind: 'invalid', value: null };
+  if (hasMean && hasRes && compareExactDecimals(meanDec!, resDec!) !== 0) {
+    return { kind: 'invalid', value: null };
+  }
+  const value = resDec ?? meanDec!;
+  if (value.coeff === 0n) return { kind: 'zero', value };
+  if (value.coeff > 0n) return { kind: 'positive', value };
+  return { kind: 'negative', value };
+}
+
 function isExactPositiveDecimal(value: unknown): boolean {
   const sig = normalizeDecimalSignature(value);
   return (
@@ -384,7 +630,7 @@ function hasReferenceVariable(row: InventoryExchangeEvidence): boolean {
 }
 
 function hasConsistentPositiveAmount(row: InventoryExchangeEvidence): boolean {
-  if (hasReferenceVariable(row)) return false;
+  if (row.rawAmountInvalid === true || hasReferenceVariable(row)) return false;
   const rawPrimary = row.resultingAmount ?? row.meanAmount;
   if (!isExactPositiveDecimal(rawPrimary)) return false;
   if (row.meanAmount !== undefined && row.resultingAmount !== undefined) {
@@ -696,8 +942,11 @@ function evaluateFlowLevelChecks(params: {
     // Aggregate dimensionalConflict across ALL exact-flow observations (order-independent).
     const hasUnitCommentConflict = matchingUses.some(
       (use) =>
-        use.comment !== undefined &&
-        NON_COUNT_DIMENSIONAL_COMMENT_PATTERN.test(use.comment)
+        (use.comment !== undefined &&
+          (NON_COUNT_DIMENSIONAL_COMMENT_PATTERN.test(use.comment) ||
+            hasNonCountUomTag(use.comment))) ||
+        (use.flow.unit.trim() !== '' &&
+          !COUNT_UNIT_PATTERN.test(use.flow.unit.trim()))
     );
     const hasFlagConflict =
       flow.dimensionalConflict === true ||
@@ -831,6 +1080,16 @@ export function analyzeInventoryTriage(
   const subject = structuredClone(processInput.subject);
   const exchanges = processInput.exchanges;
   const processContextPreimages = processInput.contextPreimages ?? [];
+  const exchangeIdCounts = new Map<string, number>();
+  for (const row of exchanges) {
+    exchangeIdCounts.set(row.id, (exchangeIdCounts.get(row.id) ?? 0) + 1);
+  }
+  const rawDuplicateExchangeIds = new Set<string>(
+    processInput.duplicateExchangeIds ?? []
+  );
+  const hasUniqueExchangeId = (row: InventoryExchangeEvidence): boolean =>
+    (exchangeIdCounts.get(row.id) ?? 0) === 1 &&
+    !rawDuplicateExchangeIds.has(row.id);
 
   const addFinding = (
     rule: InventoryTriageRule,
@@ -1268,6 +1527,353 @@ export function analyzeInventoryTriage(
     }
   }
 
+  // Unit-aware liquid-water mass closure with density provenance and boundary allowlists
+  if (
+    reference !== undefined &&
+    reference.direction === 'Output' &&
+    reference.flow.type === 'Product' &&
+    KG_UNIT_PATTERN.test(reference.flow.unit.trim())
+  ) {
+    const refAmount = classifyRowAmount(reference);
+    const anyWaterExchange = exchanges.some(
+      (row) => row.flow.liquid !== undefined
+    );
+    if (refAmount.kind !== 'positive' || refAmount.value === null) {
+      if (anyWaterExchange) {
+        addFinding(
+          'water_intake_unclosed',
+          'review_required',
+          [reference],
+          'Water closure cannot be verified because the reference product exchange has an invalid, non-positive, conflicting, or variable-bound quantity.'
+        );
+      }
+    } else {
+      const refDec = refAmount.value;
+      const freshwaterInlets: InventoryExchangeEvidence[] = [];
+      const invalidLiquidRows: InventoryExchangeEvidence[] = [];
+      let positiveFreshwaterSum: ExactDecimal = { coeff: 0n, exp: 0n };
+      let anyInvalidFreshwater = false;
+      let anyInvalidOtherLiquidIn = false;
+      let anyOtherPositiveLiquidIn = false;
+      let anyOtherMaterialOrAmbiguousInput = false;
+      let anySeawaterOrBrinePositive = false;
+
+      for (const row of exchanges) {
+        if (row.direction !== 'Input') continue;
+        const unitStr = row.flow.unit.trim();
+        const liquid = row.flow.liquid;
+        const classified = classifyRowAmount(row);
+        if (liquid === 'freshwater' && M3_UNIT_PATTERN.test(unitStr)) {
+          freshwaterInlets.push(row);
+          if (classified.kind === 'positive' && classified.value !== null) {
+            positiveFreshwaterSum = addExactDecimals(
+              positiveFreshwaterSum,
+              classified.value
+            );
+          } else if (classified.kind !== 'zero') {
+            anyInvalidFreshwater = true;
+            invalidLiquidRows.push(row);
+          }
+        } else if (liquid !== undefined) {
+          if (classified.kind === 'positive' && classified.value !== null) {
+            anyOtherPositiveLiquidIn = true;
+            if (
+              (liquid === 'seawater' || liquid === 'brine') &&
+              convertLiquidOutletToKg(unitStr, classified.value) !== null
+            ) {
+              anySeawaterOrBrinePositive = true;
+            }
+          } else if (classified.kind !== 'zero') {
+            anyInvalidOtherLiquidIn = true;
+            invalidLiquidRows.push(row);
+          }
+        } else if (
+          classified.kind !== 'zero' &&
+          !ANCILLARY_NON_MATERIAL_UNIT_PATTERN.test(unitStr)
+        ) {
+          anyOtherMaterialOrAmbiguousInput = true;
+        }
+      }
+
+      const positiveOtherOutputs: Array<{
+        row: InventoryExchangeEvidence;
+        amount: ExactDecimal;
+      }> = [];
+      let anyInvalidOrNegativeOtherOutput = false;
+      let anyInvalidLiquidOutput = false;
+      for (const row of exchanges) {
+        if (row === reference || row.direction !== 'Output') continue;
+        const classified = classifyRowAmount(row);
+        if (classified.kind === 'zero') continue;
+        if (classified.kind === 'positive' && classified.value !== null) {
+          positiveOtherOutputs.push({ row, amount: classified.value });
+        } else {
+          anyInvalidOrNegativeOtherOutput = true;
+          if (row.flow.liquid !== undefined) {
+            anyInvalidLiquidOutput = true;
+            invalidLiquidRows.push(row);
+          }
+        }
+      }
+
+      const hasAnyDuplicateExchangeId =
+        rawDuplicateExchangeIds.size > 0 ||
+        Array.from(exchangeIdCounts.values()).some((count) => count > 1);
+
+      const isolated =
+        !processInput.hasUnresolvedExchanges &&
+        freshwaterInlets.length === 1 &&
+        !anyInvalidFreshwater &&
+        !anyInvalidOtherLiquidIn &&
+        !anyOtherPositiveLiquidIn &&
+        !anyOtherMaterialOrAmbiguousInput &&
+        !anyInvalidOrNegativeOtherOutput &&
+        positiveOtherOutputs.length === 1 &&
+        positiveOtherOutputs[0]!.row.flow.type === 'Waste' &&
+        KG_UNIT_PATTERN.test(positiveOtherOutputs[0]!.row.flow.unit.trim()) &&
+        positiveOtherOutputs[0]!.row.flow.liquid === 'effluent';
+
+      let waterClosureHandled = false;
+      if (isolated) {
+        const feed = freshwaterInlets[0]!;
+        const effluentEntry = positiveOtherOutputs[0]!;
+        const feedAmount = classifyRowAmount(feed);
+        if (feedAmount.kind === 'positive' && feedAmount.value !== null) {
+          const feedDec = feedAmount.value;
+          const outKg = addExactDecimals(refDec, effluentEntry.amount);
+          const feedTimes1000: ExactDecimal = {
+            coeff: feedDec.coeff,
+            exp: feedDec.exp + 3n,
+          };
+          const exactClosure = compareExactDecimals(feedDec, outKg) === 0;
+          const nearClosure =
+            !exactClosure &&
+            matchWaterMass(feedDec, outKg) &&
+            !matchWaterMass(feedTimes1000, outKg);
+
+          if (exactClosure || nearClosure) {
+            const scaled: ExactDecimal = {
+              coeff: feedDec.coeff,
+              exp: feedDec.exp - 3n,
+            };
+            const allExchangePreimages = exchanges.flatMap((row) =>
+              exchangePreimages(row)
+            );
+            const ops: InventoryTriageOperation[] = [
+              ...processContextPreimages,
+              ...(processInput.waterClosurePreimages ?? []),
+              ...allExchangePreimages,
+            ];
+            let formatOk = exactClosure;
+            const replacedDecimals: ExactDecimal[] = [];
+            for (const field of AMOUNT_FIELDS) {
+              const oldValue = feed[field];
+              if (oldValue !== undefined) {
+                const formatted = formatDecimalForOriginalAmount(
+                  oldValue,
+                  scaled
+                );
+                if (!formatted.ok) {
+                  formatOk = false;
+                  break;
+                }
+                const reparsed = parseExactDecimal(formatted.value);
+                if (!reparsed || compareExactDecimals(reparsed, scaled) !== 0) {
+                  formatOk = false;
+                  break;
+                }
+                replacedDecimals.push(reparsed);
+                ops.push({
+                  op: 'replace',
+                  path: `${feed.pointer}/${field}`,
+                  value: formatted.value,
+                });
+              }
+            }
+            const allReplacedConsistent =
+              replacedDecimals.length > 0 &&
+              replacedDecimals.every(
+                (dec) => compareExactDecimals(dec, replacedDecimals[0]!) === 0
+              );
+            const hasCollectionPreimage = (
+              processInput.waterClosurePreimages ?? []
+            ).some(
+              (op) =>
+                op.op === 'test' &&
+                op.path !== feed.pointer &&
+                isSameOrAncestorPointer(op.path, feed.pointer)
+            );
+            const hasUuidPreimage = processContextPreimages.some(
+              (op) => op.op === 'test' && /(?:UUID|identity|id)/iu.test(op.path)
+            );
+            const hasVersionPreimage = processContextPreimages.some(
+              (op) => op.op === 'test' && /version/iu.test(op.path)
+            );
+            const hasQuantitativeReferencePreimage =
+              processContextPreimages.some(
+                (op) =>
+                  op.op === 'test' &&
+                  /(?:quantitativeReference|referenceToReferenceFlow)/iu.test(
+                    op.path
+                  )
+              );
+            const subjectIdentityOk =
+              subject.id.trim() !== '' &&
+              subject.id !== 'unknown' &&
+              subject.version.trim() !== '' &&
+              subject.version !== 'unknown' &&
+              processInput.waterClosurePreimageIncomplete !== true &&
+              hasCollectionPreimage &&
+              hasUuidPreimage &&
+              hasVersionPreimage &&
+              hasQuantitativeReferencePreimage;
+            const uniqueIdsOk =
+              !hasAnyDuplicateExchangeId &&
+              hasUniqueExchangeId(reference) &&
+              hasUniqueExchangeId(effluentEntry.row) &&
+              hasUniqueExchangeId(feed);
+            if (
+              formatOk &&
+              allReplacedConsistent &&
+              uniqueIdsOk &&
+              subjectIdentityOk
+            ) {
+              addFinding(
+                'water_intake_scale',
+                'deterministic_fix_hint',
+                [feed, reference, effluentEntry.row],
+                'The recorded freshwater intake closes in kg; scale to m³ at 1,000 kg/m³ density provenance.',
+                ops,
+                {
+                  structured: {
+                    density_kg_per_m3: 1000,
+                    recorded_freshwater_m3: formatExactDecimalText(feedDec),
+                    closure_kg: formatExactDecimalText(outKg),
+                    proposed_freshwater_m3: formatExactDecimalText(scaled),
+                  },
+                }
+              );
+            } else {
+              addFinding(
+                'water_intake_scale',
+                'review_required',
+                [feed, reference, effluentEntry.row],
+                'Apparent 1,000-fold freshwater volume closure detected, but exact decimal closure, IDs, preimage context, or numeric precision prevent a safe repair.'
+              );
+            }
+            waterClosureHandled = true;
+          }
+        }
+      }
+
+      if (!waterClosureHandled) {
+        const hasInvalidQuantity =
+          anyInvalidFreshwater ||
+          anyInvalidOtherLiquidIn ||
+          anyInvalidLiquidOutput ||
+          (freshwaterInlets.length > 0 && anyInvalidOrNegativeOtherOutput);
+        if (hasInvalidQuantity) {
+          addFinding(
+            'water_intake_unclosed',
+            'review_required',
+            invalidLiquidRows.length > 0 ? invalidLiquidRows : freshwaterInlets,
+            'Water closure cannot be verified because one or more liquid inputs or outputs have invalid, negative, conflicting, or variable-bound quantities.'
+          );
+        } else if (freshwaterInlets.length > 0 && hasAnyDuplicateExchangeId) {
+          addFinding(
+            'water_intake_unclosed',
+            'review_required',
+            freshwaterInlets,
+            'Water closure cannot be verified because duplicate exchange internal IDs prevent unambiguous outlet aggregation.'
+          );
+        } else if (freshwaterInlets.length > 0) {
+          let corroboratedLiquidOutletsKg: ExactDecimal = {
+            coeff: 0n,
+            exp: 0n,
+          };
+          let anyUnsupportedLiquidOutletUnit = false;
+          for (const { row, amount } of positiveOtherOutputs) {
+            if (
+              row.flow.liquid === 'effluent' ||
+              row.flow.liquid === 'freshwater'
+            ) {
+              const converted = convertLiquidOutletToKg(row.flow.unit, amount);
+              if (converted === null) {
+                anyUnsupportedLiquidOutletUnit = true;
+              } else {
+                corroboratedLiquidOutletsKg = addExactDecimals(
+                  corroboratedLiquidOutletsKg,
+                  converted
+                );
+              }
+            }
+          }
+
+          if (anyUnsupportedLiquidOutletUnit) {
+            addFinding(
+              'water_intake_unclosed',
+              'review_required',
+              freshwaterInlets,
+              'Liquid outlet carries a non-mass/non-volume unit incompatible with unit-aware water mass closure.'
+            );
+          } else {
+            const boundaryText = [
+              processInput.authoredBasis,
+              processInput.processName,
+              reference.flow.name,
+              reference.comment,
+            ]
+              .filter(
+                (part): part is string =>
+                  typeof part === 'string' && part !== ''
+              )
+              .join(' ');
+            const hasBoundaryExemption =
+              (processInput.boundary !== undefined &&
+                WATER_BOUNDARY_ALLOWLIST.has(processInput.boundary)) ||
+              anySeawaterOrBrinePositive ||
+              WATER_BOUNDARY_TEXT_PATTERN.test(boundaryText);
+            const intakeWaterKg: ExactDecimal = {
+              coeff: positiveFreshwaterSum.coeff,
+              exp: positiveFreshwaterSum.exp + 3n,
+            };
+            const thresholdKg: ExactDecimal = {
+              coeff: refDec.coeff,
+              exp: refDec.exp + 3n,
+            };
+            const allowableIntakeKg = addExactDecimals(
+              corroboratedLiquidOutletsKg,
+              thresholdKg
+            );
+            if (
+              !hasBoundaryExemption &&
+              compareExactDecimals(intakeWaterKg, allowableIntakeKg) > 0
+            ) {
+              addFinding(
+                'water_intake_unclosed',
+                'review_required',
+                freshwaterInlets,
+                'Freshwater intake exceeds 1 m³/kg product above corroborating liquid outlets without a recognized boundary exemption.',
+                [],
+                {
+                  structured: {
+                    freshwater_m3_total: formatExactDecimalText(
+                      positiveFreshwaterSum
+                    ),
+                    corroborated_liquid_outlets_kg: formatExactDecimalText(
+                      corroboratedLiquidOutletsKg
+                    ),
+                    reference_kg: formatExactDecimalText(refDec),
+                  },
+                }
+              );
+            }
+          }
+        }
+      }
+    }
+  }
+
   return {
     contract: INVENTORY_TRIAGE_CONTRACT,
     subject,
@@ -1582,7 +2188,7 @@ function extractFlowCategories(flowDataSet: Record<string, unknown>): string[] {
 function inferFlowMetadataFromTidas(
   flowName: string,
   categories: readonly string[]
-): Pick<InventoryFlowEvidence, 'compartment' | 'particle' | 'land'> {
+): Pick<InventoryFlowEvidence, 'compartment' | 'particle' | 'land' | 'liquid'> {
   const joinedCategories = categories.join(' / ').toLowerCase();
   const lowerName = flowName.toLowerCase();
 
@@ -1644,10 +2250,28 @@ function inferFlowMetadataFromTidas(
     particle = 'PM10';
   }
 
+  let liquid: InventoryFlowEvidence['liquid'];
+  const trimmedName = flowName.trim();
+  if (
+    WATER_FAMILY_PATTERN.test(trimmedName) &&
+    !NON_LIQUID_OR_SERVICE_WATER_PATTERN.test(trimmedName)
+  ) {
+    if (BRINE_NAME_PATTERN.test(trimmedName)) {
+      liquid = 'brine';
+    } else if (SEAWATER_NAME_PATTERN.test(trimmedName)) {
+      liquid = 'seawater';
+    } else if (EFFLUENT_NAME_PATTERN.test(trimmedName)) {
+      liquid = 'effluent';
+    } else if (FRESHWATER_POSITIVE_NAME_PATTERN.test(trimmedName)) {
+      liquid = 'freshwater';
+    }
+  }
+
   return {
     ...(compartment ? { compartment } : {}),
     ...(particle ? { particle } : {}),
     ...(land ? { land } : {}),
+    ...(liquid ? { liquid } : {}),
   };
 }
 
@@ -1823,6 +2447,7 @@ function extractTidasFlowEvidence(
     readEnglishPreferredText(nameObj?.baseName),
     readEnglishPreferredText(nameObj?.treatmentStandardsRoutes),
     readEnglishPreferredText(nameObj?.mixAndLocationTypes),
+    readEnglishPreferredText(nameObj?.flowProperties),
   ]
     .filter(Boolean)
     .join(', ');
@@ -2203,6 +2828,21 @@ export function analyzeTidasInventoryTriage(
   }
 
   const authoredBasis = readLocalizedText(qr?.functionalUnitOrOther);
+  const procDsi =
+    info && isRecord(info.dataSetInformation)
+      ? info.dataSetInformation
+      : undefined;
+  const procNameObj =
+    procDsi && isRecord(procDsi.name) ? procDsi.name : undefined;
+  const processName = [
+    readEnglishPreferredText(procNameObj?.baseName),
+    readEnglishPreferredText(procNameObj?.treatmentStandardsRoutes),
+    readEnglishPreferredText(procNameObj?.mixAndLocationTypes),
+    readEnglishPreferredText(procNameObj?.functionalUnitFlowProperties),
+  ]
+    .filter(Boolean)
+    .join(', ');
+  const qrTypeExplicitReferenceFlow = qrType === 'Reference flow(s)';
   const processContextPreimages: InventoryTriageOperation[] = [];
   if (procIdentity.id !== 'unknown' && procIdentity.version !== 'unknown') {
     processContextPreimages.push(
@@ -2271,13 +2911,20 @@ export function analyzeTidasInventoryTriage(
     referenceAmbiguous = true;
   }
 
+  const duplicateExchangeIds: string[] = [];
+  for (const [idKey, count] of rawIdCounts) {
+    if (count > 1) duplicateExchangeIds.push(idKey);
+  }
+
   const resolvedExchanges: InventoryExchangeEvidence[] = [];
+  let hasUnresolvedExchanges = false;
 
   for (const { idx, raw } of rawSlots) {
     const pointer = isArrayExchanges
       ? `/processDataSet/exchanges/exchange/${escapeJsonPointerSegment(String(idx))}`
       : '/processDataSet/exchanges/exchange';
     if (!isRecord(raw)) {
+      hasUnresolvedExchanges = true;
       extraFindings.push({
         rule: 'reference_evidence_unresolved',
         state: 'review_required',
@@ -2293,6 +2940,7 @@ export function analyzeTidasInventoryTriage(
 
     const parsedId = readScalarId(raw['@dataSetInternalID']);
     if (!parsedId) {
+      hasUnresolvedExchanges = true;
       extraFindings.push({
         rule: 'reference_evidence_unresolved',
         state: 'review_required',
@@ -2311,6 +2959,7 @@ export function analyzeTidasInventoryTriage(
         ? raw.exchangeDirection.trim()
         : '';
     if (directionRaw !== 'Input' && directionRaw !== 'Output') {
+      hasUnresolvedExchanges = true;
       extraFindings.push({
         rule: 'reference_evidence_unresolved',
         state: 'review_required',
@@ -2329,6 +2978,7 @@ export function analyzeTidasInventoryTriage(
       raw.referenceToFlowDataSet
     );
     if (flowRefExtraction.status !== 'ok') {
+      hasUnresolvedExchanges = true;
       extraFindings.push({
         rule: 'reference_evidence_unresolved',
         state:
@@ -2361,6 +3011,7 @@ export function analyzeTidasInventoryTriage(
         : ({ status: 'missing' } as const);
 
     if (flowLookup.status === 'conflict') {
+      hasUnresolvedExchanges = true;
       extraFindings.push({
         rule: 'reference_evidence_unresolved',
         state: 'review_required',
@@ -2376,6 +3027,7 @@ export function analyzeTidasInventoryTriage(
     }
 
     if (flowLookup.status === 'missing') {
+      hasUnresolvedExchanges = true;
       extraFindings.push({
         rule: 'reference_evidence_unresolved',
         state: 'advisory_log',
@@ -2401,6 +3053,7 @@ export function analyzeTidasInventoryTriage(
       options.characterizedDirections
     );
     if (extractedFlow.status !== 'ok') {
+      hasUnresolvedExchanges = true;
       extraFindings.push({
         rule: 'reference_evidence_unresolved',
         state:
@@ -2418,6 +3071,7 @@ export function analyzeTidasInventoryTriage(
     }
 
     for (const warning of extractedFlow.warnings) {
+      hasUnresolvedExchanges = true;
       extraFindings.push({
         rule: 'reference_evidence_unresolved',
         state: 'advisory_log',
@@ -2428,19 +3082,36 @@ export function analyzeTidasInventoryTriage(
     }
 
     const comment = readLocalizedText(raw.generalComment);
-    const meanAmount =
-      typeof raw.meanAmount === 'string' || typeof raw.meanAmount === 'number'
-        ? raw.meanAmount
-        : undefined;
-    const resultingAmount =
+    const hasRawMean =
+      Object.hasOwn(raw, 'meanAmount') && raw.meanAmount !== undefined;
+    const meanValidType =
+      typeof raw.meanAmount === 'string' ||
+      (typeof raw.meanAmount === 'number' && Number.isFinite(raw.meanAmount));
+    const hasRawRes =
+      Object.hasOwn(raw, 'resultingAmount') &&
+      raw.resultingAmount !== undefined;
+    const resValidType =
       typeof raw.resultingAmount === 'string' ||
-      typeof raw.resultingAmount === 'number'
-        ? raw.resultingAmount
-        : undefined;
-    const referenceToVariable =
-      typeof raw.referenceToVariable === 'string'
-        ? raw.referenceToVariable
-        : undefined;
+      (typeof raw.resultingAmount === 'number' &&
+        Number.isFinite(raw.resultingAmount));
+    const hasRawVar =
+      Object.hasOwn(raw, 'referenceToVariable') &&
+      raw.referenceToVariable !== undefined;
+    const varValidType = typeof raw.referenceToVariable === 'string';
+    const rawAmountInvalid =
+      (hasRawMean && !meanValidType) ||
+      (hasRawRes && !resValidType) ||
+      (hasRawVar && !varValidType);
+
+    const meanAmount = meanValidType
+      ? (raw.meanAmount as InventoryTriageAmount)
+      : undefined;
+    const resultingAmount = resValidType
+      ? (raw.resultingAmount as InventoryTriageAmount)
+      : undefined;
+    const referenceToVariable = varValidType
+      ? (raw.referenceToVariable as string)
+      : undefined;
 
     resolvedExchanges.push({
       id: parsedId.key,
@@ -2454,6 +3125,7 @@ export function analyzeTidasInventoryTriage(
       ...(meanAmount !== undefined ? { meanAmount } : {}),
       ...(resultingAmount !== undefined ? { resultingAmount } : {}),
       ...(referenceToVariable !== undefined ? { referenceToVariable } : {}),
+      ...(rawAmountInvalid ? { rawAmountInvalid: true } : {}),
       // Snapshot full enclosing exchange object so adding referenceToVariable or mutating fields fails closed.
       contextPreimages: [
         { op: 'test', path: pointer, value: structuredClone(raw) },
@@ -2483,6 +3155,23 @@ export function analyzeTidasInventoryTriage(
     });
   }
 
+  const waterClosurePreimages: InventoryTriageOperation[] =
+    rawExchanges !== undefined
+      ? [
+          {
+            op: 'test',
+            path: '/processDataSet/exchanges/exchange',
+            value: structuredClone(rawExchanges),
+          },
+        ]
+      : [];
+  const waterClosurePreimageIncomplete =
+    procIdentity.id === 'unknown' ||
+    procIdentity.version === 'unknown' ||
+    qr === undefined ||
+    !qrTypeExplicitReferenceFlow ||
+    rawExchanges === undefined;
+
   const baseReport = analyzeInventoryTriage({
     subject,
     referenceId,
@@ -2490,12 +3179,20 @@ export function analyzeTidasInventoryTriage(
     referenceMode,
     exchanges: resolvedExchanges,
     ...(authoredBasis ? { authoredBasis } : {}),
+    ...(processName ? { processName } : {}),
     ...(options.activity ? { activity: options.activity } : {}),
+    ...(options.boundary ? { boundary: options.boundary } : {}),
     ...(options.numberOfItemsReference
       ? { numberOfItems: options.numberOfItemsReference }
       : {}),
     ...(standardAir.length ? { standardAir } : {}),
     occupiedOutputFlowKeys,
+    ...(duplicateExchangeIds.length ? { duplicateExchangeIds } : {}),
+    ...(hasUnresolvedExchanges ? { hasUnresolvedExchanges: true } : {}),
+    ...(waterClosurePreimages.length ? { waterClosurePreimages } : {}),
+    ...(waterClosurePreimageIncomplete
+      ? { waterClosurePreimageIncomplete: true }
+      : {}),
     ...(options.otherFlowUses ? { otherFlowUses: options.otherFlowUses } : {}),
     contextPreimages: processContextPreimages,
   });
