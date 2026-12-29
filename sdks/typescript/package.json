@@ -103,12 +103,12 @@
     "registry": "https://registry.npmjs.org/"
   },
   "devDependencies": {
-    "@types/node": "^24.19.4",
-    "oxlint": "^1.97.0",
-    "oxlint-tsgolint": "^7.0.2009",
-    "prettier": "^3.10.2",
-    "tsx": "^4.23.15",
-    "typescript": "^7.0.2",
+    "@types/node": "^24.19.5",
+    "oxlint": "^1.99.0",
+    "oxlint-tsgolint": "^7.1.2000",
+    "prettier": "^3.10.3",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
     "yaml": "^2.9.1"
   },
   "files": [
