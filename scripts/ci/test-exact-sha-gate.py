@@ -40,7 +40,7 @@ class ExactShaGateTests(unittest.TestCase):
             [mk_run(id=101, run_attempt=2)],
             SHA,
             REQUIRED,
-            lambda _rid, att=None: (seen_attempt.append(att), [{"name": "TypeScript package", "status": "completed", "conclusion": "success"}])[1],
+            lambda _rid, att=None: (seen_attempt.append(att), [{"name": "TypeScript package", "status": "completed", "conclusion": "success", "run_id": 101, "run_attempt": 2}])[1],
         )
         self.assertTrue(res["verified"])
         self.assertEqual(res["status"], "verified")
@@ -128,7 +128,7 @@ class ExactShaGateTests(unittest.TestCase):
             list_runs,
             SHA,
             REQUIRED,
-            lambda _rid, _att=None: [{"name": "TypeScript package", "status": "completed", "conclusion": "success"}],
+            lambda _rid, _att=None: [{"name": "TypeScript package", "status": "completed", "conclusion": "success", "run_id": 201, "run_attempt": 1}],
             wait_seconds=60.0,
             poll_interval_seconds=10.0,
             sleep_fn=lambda s: clock.__setitem__(0, clock[0] + s),
@@ -216,15 +216,21 @@ class ExactShaGateTests(unittest.TestCase):
         self.assertEqual(res["status"], "invalid")
         self.assertEqual(res["attempt"], "")
 
-        # Job from mismatched attempt must never qualify a run
-        res_mismatch = mod.evaluate_exact_sha_gate(
-            [mk_run(id=302, run_attempt=2)],
-            SHA,
-            REQUIRED,
-            lambda _rid, _att=None: [{"name": "TypeScript package", "status": "completed", "conclusion": "success", "run_attempt": 1}],
-        )
-        self.assertFalse(res_mismatch["verified"])
-        self.assertEqual(res_mismatch["status"], "failed")
+        # Job from mismatched attempt, missing attempt, boolean attempt, or contradictory run_id must never qualify
+        for bad_job in (
+            {"name": "TypeScript package", "status": "completed", "conclusion": "success", "run_attempt": 1},
+            {"name": "TypeScript package", "status": "completed", "conclusion": "success"},
+            {"name": "TypeScript package", "status": "completed", "conclusion": "success", "run_attempt": True},
+            {"name": "TypeScript package", "status": "completed", "conclusion": "success", "run_attempt": 2, "run_id": 999},
+        ):
+            res_bad = mod.evaluate_exact_sha_gate(
+                [mk_run(id=302, run_attempt=2)],
+                SHA,
+                REQUIRED,
+                lambda _rid, _att=None, _bj=bad_job: [_bj],
+            )
+            self.assertFalse(res_bad["verified"], f"bad_job should fail: {bad_job}")
+            self.assertEqual(res_bad["status"], "failed", f"bad_job status: {bad_job}")
 
         # Exercise main() with exact tag-release-from-merge.yml flags across all 6 statuses
         base_argv = [
