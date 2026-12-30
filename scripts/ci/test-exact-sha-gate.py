@@ -216,11 +216,15 @@ class ExactShaGateTests(unittest.TestCase):
         self.assertEqual(res["status"], "invalid")
         self.assertEqual(res["attempt"], "")
 
-        # Job from mismatched attempt, missing attempt, boolean attempt, or contradictory run_id must never qualify
+        # Job from mismatched attempt, missing attempt, boolean attempt, or missing/invalid/contradictory run_id must never qualify
         for bad_job in (
-            {"name": "TypeScript package", "status": "completed", "conclusion": "success", "run_attempt": 1},
-            {"name": "TypeScript package", "status": "completed", "conclusion": "success"},
-            {"name": "TypeScript package", "status": "completed", "conclusion": "success", "run_attempt": True},
+            {"name": "TypeScript package", "status": "completed", "conclusion": "success", "run_id": 302, "run_attempt": 1},
+            {"name": "TypeScript package", "status": "completed", "conclusion": "success", "run_id": 302},
+            {"name": "TypeScript package", "status": "completed", "conclusion": "success", "run_id": 302, "run_attempt": True},
+            {"name": "TypeScript package", "status": "completed", "conclusion": "success", "run_attempt": 2},
+            {"name": "TypeScript package", "status": "completed", "conclusion": "success", "run_attempt": 2, "run_id": True},
+            {"name": "TypeScript package", "status": "completed", "conclusion": "success", "run_attempt": 2, "run_id": 0},
+            {"name": "TypeScript package", "status": "completed", "conclusion": "success", "run_attempt": 2, "run_id": "302"},
             {"name": "TypeScript package", "status": "completed", "conclusion": "success", "run_attempt": 2, "run_id": 999},
         ):
             res_bad = mod.evaluate_exact_sha_gate(
