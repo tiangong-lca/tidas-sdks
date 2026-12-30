@@ -131,10 +131,9 @@ def evaluate_exact_sha_gate(
         j_att = j.get("run_attempt")
         if isinstance(j_att, bool) or not isinstance(j_att, int) or j_att != raw_attempt:
             continue
-        if "run_id" in j:
-            j_rid = j.get("run_id")
-            if isinstance(j_rid, bool) or not isinstance(j_rid, int) or str(j_rid) != run_id:
-                continue
+        j_rid = j.get("run_id")
+        if isinstance(j_rid, bool) or not isinstance(j_rid, int) or j_rid <= 0 or str(j_rid) != run_id:
+            continue
         by_name[str(j["name"])] = j
     if not all(
         by_name.get(name, {}).get("status") == "completed"
